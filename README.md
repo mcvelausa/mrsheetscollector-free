@@ -1,1 +1,150 @@
-# mrsheetscollector-free
+# MrSheetsCollector
+
+MrSheetsCollector is a web app for building and maintaining product collections in Google Sheets. It can read product details from photos or text with AI, scan barcodes, search for product images, and save collection data to Google Drive and Sheets. The interface supports Spanish and English.
+
+## Requirements
+
+- Node.js 22 or later
+- npm
+- Docker Engine and Docker Compose v2 when using the container setup
+- Google authentication and API configuration for Drive and Sheets features
+- An API key for the selected hosted AI provider, when using that provider
+- Ollama installed locally, or the supplied Docker Compose service, when using the Gemma provider
+- Internet access to install dependencies, download the optional image model, and use hosted AI or online barcode lookups
+
+## Setup
+
+1. Install dependencies:
+
+   ```sh
+   npm install
+   ```
+
+2. Copy `.env.example` to `.env` and set the values needed by your deployment. `AI_PROVIDER` selects the default provider (`google`, `claude`, or `gemma`); `AI_PROVIDER_ASK` controls whether the app prompts users to select one. `AI_LOCAL_ONLY=true` sends every AI call to the local model (Gemma on Ollama, or the llama.cpp server in `LOCAL_AI_URL`) and hides the cloud providers. Google and Anthropic keys are only needed for their corresponding providers. Gemma runs through Ollama; configure `OLLAMA_BASE_URL` and `GEMMA_MODEL` if the defaults do not match your local setup. Set `LOCAL_AI_URL` (and optionally `LOCAL_AI_MODEL`) to use an OpenAI-compatible llama.cpp server instead of Ollama. The local provider never searches the web.
+
+3. Copy `firebase-applet-config.example.json` to `firebase-applet-config.json` (ignored by git) and fill it in with the values from Firebase console → Project settings → Your apps (web app), plus the OAuth client ID from Google Cloud → APIs & Services → Credentials. The app does not build without this file. In Firebase Authentication, enable Google sign-in and add the app host to the authorized domains. In Google Cloud, enable the Drive and Sheets APIs and configure the OAuth consent screen and authorized origins for the app URL. The app requests access to Sheets, files it creates, and Drive file metadata.
+
+4. Start the development server:
+
+   ```sh
+   npm run dev
+   ```
+
+   The app is served on port `3000` by default. Set `PORT` to use another port. The `predev` and `prebuild` scripts copy the browser OCR and ONNX runtime assets from installed packages into `public/`; a separate OCR language-data download is not needed.
+
+5. (Optional) Download the local image classifier used to recognize product type and color without a hosted AI call:
+
+   ```sh
+   npm run models
+   ```
+
+   This downloads about 420 MB into the ignored `models/` directory. The server loads this model from disk and does not fetch it at runtime. Text recognition uses PaddleOCR on the server and can fall back to the bundled Tesseract.js files in the browser.
+
+## Google Drive folder and Sheets format
+
+The app keeps everything in one working folder in your Google Drive. On the first sign-in it creates a folder named **`MrSheetsCollector`** at the root of *My Drive*; you do not need to create anything by hand. To use a different folder, open **Administración → Otra carpeta / nueva carpeta…** and create it from the app: with the `drive.file` permission the app can only add files to folders it created itself.
+
+Each collection is a separate Google Sheet named `<Collection>-MrSheetsCollector` (the suffix is hidden in the app). Product photos go into a `Fotos` subfolder, with a timestamp prefixed to the original file name. For example:
+
+```text
+My Drive/
+└── MrSheetsCollector/
+    ├── Cómics-MrSheetsCollector         (Google Sheet, tab "Cómics")
+    ├── Juguetes-MrSheetsCollector       (Google Sheet, tab "Juguetes")
+    ├── Copia_2026-12-20                 (optional backup, ignored when searching)
+    └── Fotos/
+        ├── 1797380612618_IMG_0001.jpg
+        └── 1797380614379_IMG_0002.jpg
+```
+
+Row 1 of each tab holds the headers: `Fecha Registro`, then one column per field of the collection, then `Foto URL` and `Vista Previa`. Each following row is one product. Example for the built-in *Cómics* collection:
+
+| Fecha Registro | Título | Número | Editorial | Año | Guion / Dibujo | Estado | Cantidad | Precio | Moneda | Notas | Foto URL | Vista Previa |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-20 18:30 | Spider-Man | #12 | Marvel | 1994 | Todd McFarlane | Muy bueno | 1 | 19.95 | Euros | Portada variante | https://drive.google.com/file/d/FILE_ID/view | `=IMAGE("https://lh3.googleusercontent.com/d/FILE_ID")` |
+
+- **Fecha Registro** is the date and time the product was added (`YYYY-MM-DD HH:MM`).
+- The field columns come from the collection definition. You can add, rename or remove fields, and create new collections, in the app. Headers are written in the interface language (Spanish or English).
+- **Foto URL** is the link to the photo in `Fotos/`, and **Vista Previa** shows it as a thumbnail with the `=IMAGE()` formula. Both can be empty.
+- Files whose name starts with `Copia_` are treated as backups and are skipped when checking whether you already own a product.
+
+You do not have to move an existing spreadsheet into the folder. Use **Importar desde un Google Sheet a tu colección**, paste the sheet's URL or ID and choose which tabs to import. Row 1 must contain the headers, and every row needs a title. Columns are matched loosely by name: `Título`/`Title`/`Nombre`/`Producto`, `Cantidad`/`Stock`/`Qty`, `Fecha`/`Date`, `Foto URL`/`Link`, and so on. Accents and capital letters are ignored.
+
+## Run with Docker
+
+The web client, server, OCR, barcode reader and local photo-recognition model are built into one image. Configure `firebase-applet-config.json` and `.env` first, then:
+
+```sh
+docker compose up --build -d
+```
+
+Open [http://localhost:3000](http://localhost:3000). By default the app connects to a llama.cpp server on the host at `http://host.docker.internal:18881`. Set `DOCKER_LOCAL_AI_URL` to use another OpenAI-compatible endpoint. To use Ollama already running on the host, add these values to `.env`:
+
+```env
+DOCKER_LOCAL_AI_URL=
+DOCKER_OLLAMA_URL=http://host.docker.internal:11434
+```
+
+`AI_LOCAL_ONLY` defaults to `true`, so hosted providers are not called. If `models/` exists it is copied into the image; otherwise the build downloads the model (about 420 MB). The photo classifier selects the large model with at least 3 GB available, the smaller model between 1 and 3 GB, and disables object classification below 1 GB. Allocate around 4 GB of memory to Docker for the large model. Set `VISION_MODEL=off` in `.env` to disable object classification explicitly; text hints, barcode-based identification, and color detection remain available.
+
+To run Ollama in a container instead, set `DOCKER_LOCAL_AI_URL=` and `DOCKER_OLLAMA_URL=http://ollama:11434` in `.env`, then start the Ollama profile and download Gemma once:
+
+```sh
+docker compose --profile ollama up --build -d
+docker compose exec ollama ollama pull gemma4:e4b
+```
+
+Stop the containers with `docker compose down`. The optional Ollama container stores its models in a named volume.
+
+## Troubleshooting
+
+- **The app opens but local AI is unavailable:** `AI_LOCAL_ONLY=true` prevents cloud calls but does not start a local model server. Make sure llama.cpp/Open WebUI is listening on port `18881`, or set `DOCKER_LOCAL_AI_URL=` and `DOCKER_OLLAMA_URL=http://host.docker.internal:11434` for host Ollama. Confirm the configured model is downloaded (`ollama list`; `ollama pull gemma4:e4b` if needed).
+- **Using Ollama in Compose:** check its logs with `docker compose --profile ollama logs -f ollama`, then pull the configured Gemma model with the command above.
+- **Photo object recognition is disabled or runs out of memory:** check the container memory limit and `VISION_MODEL` setting. The classifier turns off automatically below 1 GB; color detection, barcode identification, and text hints still work.
+- **The container is not responding:** inspect `docker compose logs -f app` and check `http://localhost:3000/api/health`. The health route returns `{"ok":true}` when the server is ready.
+- **Google sign-in is rejected:** add the deployed hostname to Firebase Authentication's authorized domains and make sure the Google OAuth origins include the app URL.
+
+## Deploy to Render
+
+The repository includes a Render Blueprint in `render.yaml`. In Render, choose **New → Blueprint** and select this repository. The Blueprint builds the Docker image and uses a 4 GB plan because the local photo-recognition model needs substantial memory. Render cannot connect to Ollama or llama.cpp running on your computer, so this configuration uses Gemini; add `GEMINI_API_KEY` as a secret in the Render dashboard. Add the deployed host to Firebase Authentication's authorized domains and configure the Google OAuth origins for that URL. Set the `VITE_PUBLIC_APP_URL` environment variable to the deployed URL so the "Install on iPhone" QR code points to it (it is passed to the Docker build). Because `firebase-applet-config.json` is not committed, add it in Render as a **Secret File** named `firebase-applet-config.json`; Render places it in the build context so the image can be built. The `pro` plan is a paid Render plan.
+
+## Install on a phone and use offline
+
+On iPhone, open the deployed app in Safari, tap **Share**, then **Add to Home Screen**. The app shell and browser OCR assets are cached for offline use. Sign in with Google while online first; after that, previously loaded Sheets data can be read from the local cache. Creating or updating Sheets, Google sign-in, hosted AI, and online barcode lookups still need an internet connection. Barcode scanning and browser OCR use bundled local assets; `AI_LOCAL_ONLY=true` keeps AI requests on the configured local model.
+
+## Common commands
+
+```sh
+npm run dev      # Start the app in development mode
+npm run build    # Build the client for production (required before npm start)
+npm start        # Start the production server
+npm run preview  # Preview the Vite production build
+npm run lint     # Run TypeScript checks
+npm test         # Run unit tests
+npm run models   # Download the optional local image classifier
+```
+
+## Project layout
+
+- `src/App.tsx` — main application and collection workflow
+- `src/components/` — user interface components
+- `src/lib/` — authentication, Google Workspace access, localization, offline storage, OCR, and image helpers
+- `ai/` — AI provider, barcode, and OCR server-side logic
+- `shared/` — shared barcode parsing helpers
+- `scripts/` — model download and browser OCR asset setup
+- `server.ts` — Express API and Vite development server
+- `public/` — PWA manifest, service worker, and app icons
+- `Dockerfile`, `compose.yaml`, `render.yaml` — container build and deployment configuration
+- `tests/` — unit tests
+
+## Testing
+
+Unit tests use Node.js's built-in test runner and TypeScript execution through `tsx`. They cover image color detection, text/barcode-based object identification, printed barcode parsing and check digits, localization completeness and placeholders, server message language selection, and AI provider configuration, local-only routing, and error mapping. Image tests generate small pictures in memory and exercise deterministic paths without loading the optional image model. The suite does not require Google credentials or external AI services. Run them with `npm test`.
+
+## Configuration and data
+
+Do not commit private API keys or OAuth client secrets. Keep deployment credentials in environment-specific secret storage. Collection data is stored in the Google Sheets and Drive account connected by the user; browser-side language/provider preferences and offline data may also use local storage and IndexedDB. The service worker provides the installable app shell. Google Sheets writes, hosted AI requests, and barcode product lookups require a network connection; image text recognition and color detection run locally.
+
+## License
+
+Released under the [MIT License](LICENSE).

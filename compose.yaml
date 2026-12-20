@@ -1,0 +1,45 @@
+# The whole app in one image. The AI runs on this Mac (llama.cpp from Open WebUI,
+# or Ollama) and the container reaches it through host.docker.internal.
+#
+#   docker compose up --build -d      -> http://localhost:3000
+#
+# To run Ollama in a container too: docker compose --profile ollama up -d
+# and set DOCKER_LOCAL_AI_URL= (empty) + DOCKER_OLLAMA_URL=http://ollama:11434.
+services:
+  app:
+    build:
+      context: .
+      args:
+        VITE_PUBLIC_APP_URL: ${VITE_PUBLIC_APP_URL:-}
+    image: mrsheetscollector:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      AI_PROVIDER: gemma
+      AI_LOCAL_ONLY: ${AI_LOCAL_ONLY:-true}
+      # 127.0.0.1 inside the container is the container itself: point to the Mac.
+      LOCAL_AI_URL: ${DOCKER_LOCAL_AI_URL-http://host.docker.internal:18881}
+      OLLAMA_BASE_URL: ${DOCKER_OLLAMA_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "3000:3000"
+
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  ollama-data:

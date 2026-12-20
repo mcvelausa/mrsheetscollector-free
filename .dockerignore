@@ -1,0 +1,11 @@
+# The image installs its own (Linux) dependencies and builds its own dist/.
+node_modules
+dist
+.git
+# Secrets: compose passes .env at runtime; never bake it into the image.
+.env
+.env.*
+.claude
+CLAUDE.md
+.DS_Store
+*.log

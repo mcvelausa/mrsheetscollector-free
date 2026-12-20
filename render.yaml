@@ -1,0 +1,31 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# Render → New → Blueprint → choose this repository. It builds the Dockerfile
+# (web client, server, OCR, barcodes and the photo recognition model).
+services:
+  - type: web
+    name: mrsheetscollector
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # The photo models need about 1.2 GB of RAM at rest and more while reading
+    # a photo: "pro" (4 GB) is safe; "standard" (2 GB) may run out of memory.
+    plan: pro
+    region: frankfurt
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Render can't reach the AI on your Mac (llama.cpp / Ollama), so here the
+      # AI is Gemini in the cloud. Leave GEMINI_API_KEY empty to use the app
+      # without AI (OCR, barcodes and object/colour still work, locally).
+      - key: AI_PROVIDER
+        value: google
+      - key: AI_PROVIDER_ASK
+        value: "false"
+      - key: AI_LOCAL_ONLY
+        value: "false"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite

@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+dist/
+server.js
+
+# Downloaded / generated assets (npm run models, scripts/copy-ocr-assets.mjs)
+models/
+public/tesseract/
+public/ort/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+firebase-applet-config.json
+
+# Local tooling (contains machine-specific paths)
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+
+# OS / editor
+.DS_Store
+*.log
+.vscode/
+.idea/
