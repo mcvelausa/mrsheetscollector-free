@@ -86,6 +86,7 @@ import {
   forgetUser,
   getRememberedUser,
   GOOGLE_CACHE_PREFIX,
+  idbDelete,
   idbDeletePrefix,
   idbGet,
   idbSet,
@@ -99,7 +100,7 @@ import { clearPendingWrites, flushPendingWrites, usePendingWritesCount } from ".
 import AiSuggestButton from "./components/AiSuggestButton";
 import { DESCRIPTION_HEADER, NAME_HEADER } from "./lib/aiSuggest";
 import { t, tj } from "./lib/i18n";
-import { IMAGE_ACCEPT, isImageFile, toUsableImage } from "./lib/heic";
+import { IMAGE_ACCEPT, isImageFile, safeClientRasterMime, toUsableImage } from "./lib/heic";
 
 const UPLOAD_TARGET_KEY = "mrsheets:uploadTarget";
 
@@ -119,7 +120,7 @@ function base64ToFile(
   for (let i = 0; i < byteString.length; i++) {
     bytes[i] = byteString.charCodeAt(i);
   }
-  const cleanMime = mimeType.split(";")[0].trim() || "image/jpeg";
+  const cleanMime = safeClientRasterMime(mimeType);
   const ext = cleanMime.includes("png")
     ? "png"
     : cleanMime.includes("webp")
@@ -281,13 +282,53 @@ export default function App() {
     {}
   );
 
+  const purgeAccountLocalCaches = () => {
+    setChosenFolder(null);
+    clearSearchFieldsMetadata();
+    clearSuppliers();
+    try {
+      localStorage.removeItem(UPLOAD_TARGET_KEY);
+      localStorage.removeItem("mrsheets:addTarget");
+      localStorage.removeItem("mrsheets:lastSheetFile");
+    } catch {
+      // ignore
+    }
+    setBatchItems((prev) => {
+      for (const it of prev) {
+        if (it.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(it.previewUrl);
+      }
+      return [];
+    });
+    void idbDelete(BATCH_STORAGE_KEY);
+    void idbDeletePrefix(GOOGLE_CACHE_PREFIX);
+    void clearPendingWrites();
+    void clearImageIndex();
+    if (typeof caches !== "undefined") {
+      void caches.delete("mrsheets-photos-v1").catch(() => {});
+    }
+    setInventarioFolder(null);
+    setFolderFiles([]);
+    setRecentSheets([]);
+    setSourceSheetMeta(null);
+  };
+
+  const applySignedInSession = (signedInUser: AuthUser, accessToken: string) => {
+    const prevEmail = getRememberedUser()?.email?.trim().toLowerCase() || "";
+    const nextEmail = signedInUser.email?.trim().toLowerCase() || "";
+    if (prevEmail && prevEmail !== nextEmail) {
+      purgeAccountLocalCaches();
+    }
+    setApiAuthToken(accessToken);
+    rememberUser(signedInUser);
+    setUser(signedInUser);
+    setToken(accessToken);
+    setNeedsAuth(false);
+  };
+
   useEffect(() => {
     const unsubscribe = initAuth(
       (signedInUser, accessToken) => {
-        rememberUser(signedInUser);
-        setUser(signedInUser);
-        setToken(accessToken);
-        setNeedsAuth(false);
+        applySignedInSession(signedInUser, accessToken);
         setIsCheckingAuth(false);
       },
       () => {
@@ -574,11 +615,7 @@ export default function App() {
     setAuthNotice(null);
     try {
       const result = await googleSignIn();
-      setApiAuthToken(result.accessToken);
-      rememberUser(result.user);
-      setUser(result.user);
-      setToken(result.accessToken);
-      setNeedsAuth(false);
+      applySignedInSession(result.user, result.accessToken);
     } catch (err) {
       setAuthNotice(
         err instanceof Error
@@ -595,11 +632,7 @@ export default function App() {
     setAuthNotice(null);
     try {
       const result = await googleSignInDirect();
-      setApiAuthToken(result.accessToken);
-      rememberUser(result.user);
-      setUser(result.user);
-      setToken(result.accessToken);
-      setNeedsAuth(false);
+      applySignedInSession(result.user, result.accessToken);
     } catch (err) {
       setAuthNotice(
         err instanceof Error
@@ -612,8 +645,9 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    const hasUnsavedDrafts = batchItems.some((i) => i.status !== "saved");
     if (
-      pendingWrites > 0 &&
+      (pendingWrites > 0 || hasUnsavedDrafts) &&
       !window.confirm(
         t("Tienes cambios pendientes sin enviar a Google Sheets. Si cierras sesión ahora se borrarán de este dispositivo. ¿Cerrar sesión igualmente?")
       )
@@ -624,27 +658,9 @@ export default function App() {
     setApiAuthToken(null);
     void connectGoogleAccountGemini(null, "");
     forgetUser();
-    setChosenFolder(null);
-    clearSearchFieldsMetadata();
-    clearSuppliers();
-    try {
-      localStorage.removeItem(UPLOAD_TARGET_KEY);
-      localStorage.removeItem("mrsheets:addTarget");
-    } catch {
-      // ignore
-    }
-    void idbDeletePrefix(GOOGLE_CACHE_PREFIX);
-    void clearPendingWrites();
-    void clearImageIndex();
-    if (typeof caches !== "undefined") {
-      void caches.delete("mrsheets-photos-v1").catch(() => {});
-    }
+    purgeAccountLocalCaches();
     setToken(null);
     setUser(null);
-    setInventarioFolder(null);
-    setFolderFiles([]);
-    setRecentSheets([]);
-    setSourceSheetMeta(null);
     setNeedsAuth(true);
   };
 
@@ -955,7 +971,7 @@ export default function App() {
     try {
       let referenceImageBase64 = "";
       let referenceMimeType = "";
-      const refUrlTrimmed = referenceImageUrl.trim();
+      const refUrlTrimmed = safeExternalHref(referenceImageUrl);
 
       if (useReferenceImage) {
         if (referenceImageFile) {
@@ -1127,7 +1143,8 @@ export default function App() {
       return;
     }
 
-    if (/^https?:\/\/\S+/i.test(trimmed)) {
+    const safeTrimmed = safeExternalHref(trimmed);
+    if (safeTrimmed) {
       setBrokenPreviews((prev) => {
         const next = { ...prev };
         delete next[itemId];
@@ -1142,9 +1159,9 @@ export default function App() {
           return {
             ...it,
             file: undefined,
-            previewUrl: trimmed,
-            imageUrl: trimmed,
-            directImageUrl: trimmed,
+            previewUrl: safeTrimmed,
+            imageUrl: safeTrimmed,
+            directImageUrl: safeTrimmed,
             imageSourceLabel: t("Enlace manual"),
           };
         })
@@ -1153,8 +1170,8 @@ export default function App() {
   };
 
   const applyImageLinkToItem = async (itemId: string, rawUrl: string) => {
-    const cleanUrl = rawUrl.trim();
-    if (!/^https?:\/\/\S+/i.test(cleanUrl)) {
+    const cleanUrl = safeExternalHref(rawUrl);
+    if (!cleanUrl) {
       setLinkErrorByItem((prev) => ({
         ...prev,
         [itemId]:
@@ -1200,7 +1217,7 @@ export default function App() {
           `link_${itemId}`
         );
         const objectUrl = URL.createObjectURL(fetchedFile);
-        const finalUrl = data.sourceUrl || cleanUrl;
+        const finalUrl = safeExternalHref(data.sourceUrl) || cleanUrl;
         setImageUrlDrafts((prev) => ({ ...prev, [itemId]: finalUrl }));
         setBatchItems((prev) =>
           prev.map((it) => {
@@ -1265,11 +1282,15 @@ export default function App() {
   const processTextLines = async (rawText: string) => {
     const lines = rawText
       .split(/\r?\n/)
-      .map((l) => l.trim())
+      .map((l) => l.trim().slice(0, 1000))
       .filter(Boolean);
 
     if (lines.length === 0) {
       setTextError(t("Escribe al menos un producto (uno por línea)."));
+      return;
+    }
+    if (lines.length > 200) {
+      setTextError(t("Máximo 200 líneas a la vez. Divide la lista en bloques más pequeños."));
       return;
     }
 
@@ -1415,11 +1436,15 @@ export default function App() {
     }
   };
 
-  // Multi-photo upload & analysis
+  // Multi-photo upload & analysis (capped at 100 files and 15 MB per file)
   const processFiles = async (files: FileList | File[]) => {
+    const MAX_CLIENT_FILE_BYTES = 15 * 1024 * 1024;
+    const candidates = Array.from(files)
+      .filter((f) => isImageFile(f) && f.size > 0 && f.size <= MAX_CLIENT_FILE_BYTES)
+      .slice(0, 100);
     const imageFiles = await Promise.all(
-      Array.from(files).filter(isImageFile).map((f) => toUsableImage(f).catch(() => null))
-    ).then((list) => list.filter((f): f is File => f !== null));
+      candidates.map((f) => toUsableImage(f).catch(() => null))
+    ).then((list) => list.filter((f): f is File => f !== null && f.size <= 10 * 1024 * 1024));
     if (imageFiles.length === 0) return;
 
     setSyncBanner(null);
@@ -1882,7 +1907,7 @@ export default function App() {
           </p>
           <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2">
             <a
-              href={`https://console.developers.google.com/apis/api/drive.googleapis.com/overview?project=${disabledApiInfo.projectNumber}`}
+              href={`https://console.developers.google.com/apis/api/drive.googleapis.com/overview?project=${encodeURIComponent(disabledApiInfo.projectNumber)}`}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium text-white bg-stone-900 rounded-lg hover:bg-stone-800 whitespace-nowrap shrink-0"
@@ -1891,7 +1916,7 @@ export default function App() {
               <ExternalLink className="w-3 h-3" />
             </a>
             <a
-              href={`https://console.developers.google.com/apis/api/sheets.googleapis.com/overview?project=${disabledApiInfo.projectNumber}`}
+              href={`https://console.developers.google.com/apis/api/sheets.googleapis.com/overview?project=${encodeURIComponent(disabledApiInfo.projectNumber)}`}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 whitespace-nowrap shrink-0"
@@ -2284,12 +2309,12 @@ export default function App() {
                   {useReferenceImage && (
                     <div className="sm:pl-6 pt-1 space-y-2">
                       <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                        {(referenceImagePreview || referenceImageUrl.trim()) && (
+                        {(referenceImagePreview || safeExternalHref(referenceImageUrl)) && (
                           <div className="relative w-14 h-14 rounded-lg border border-stone-300 bg-white overflow-hidden shrink-0">
                             <img
                               src={
                                 referenceImagePreview ||
-                                referenceImageUrl.trim()
+                                safeExternalHref(referenceImageUrl)
                               }
                               alt={t("Imagen de ejemplo")}
                               referrerPolicy="no-referrer"
@@ -2612,12 +2637,12 @@ export default function App() {
                         <div className="sm:pl-6 pt-1 space-y-2">
                           <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                             {(referenceImagePreview ||
-                              referenceImageUrl.trim()) && (
+                              safeExternalHref(referenceImageUrl)) && (
                               <div className="relative w-14 h-14 rounded-lg border border-stone-300 bg-white overflow-hidden shrink-0">
                                 <img
                                   src={
                                     referenceImagePreview ||
-                                    referenceImageUrl.trim()
+                                    safeExternalHref(referenceImageUrl)
                                   }
                                   alt={t("Imagen de ejemplo")}
                                   referrerPolicy="no-referrer"

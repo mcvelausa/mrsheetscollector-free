@@ -5,11 +5,14 @@ import {
   createConcurrencyLimiter,
   decodeBase64Image,
   extractOgImageFromHtml,
+  extractRequestToken,
+  hasRequiredGoogleScope,
   isForbiddenObjectKey,
   isPrivateOrReservedIp,
   isSafeHttpUrl,
   parseAllowedEmails,
   PayloadTooLargeError,
+  readBodyWithLimit,
   safeJsonParse,
   sameOriginApiGuard,
   shouldRequireApiAuth,
@@ -19,13 +22,16 @@ import { shouldLookupBarcodesOnline } from "../ai/barcode.ts";
 import { checkOwnership } from "../shared/ownership.ts";
 import type { Request, Response } from "express";
 import { sanitizeStoredCategories } from "../src/lib/defaultCategories.ts";
+import { WORKSPACE_SCOPES } from "../src/lib/firebaseAuth.ts";
+import { isSafePendingWriteUrl } from "../src/lib/pendingWrites.ts";
 import {
   buildImageFormula,
   isSafeImageFormula,
   safeExternalHref,
   sanitizeSheetCell,
 } from "../src/lib/driveImage.ts";
-import { isImageFile } from "../src/lib/heic.ts";
+import { isImageFile, safeClientRasterMime } from "../src/lib/heic.ts";
+import { comparableValue } from "../shared/barcodeText.ts";
 import {
   escapeDriveQueryLiteral,
   sanitizeDriveId,
@@ -362,4 +368,79 @@ test("shouldLookupBarcodesOnline disables external lookups in AI_LOCAL_ONLY mode
     if (prevBarcode === undefined) delete process.env.BARCODE_ONLINE_LOOKUP;
     else process.env.BARCODE_ONLINE_LOOKUP = prevBarcode;
   }
+});
+
+test("extractRequestToken accepts Base64-padded OAuth tokens and rejects malformed headers", () => {
+  const mockReq = (headers: Record<string, string>) =>
+    ({
+      header: (name: string) => headers[name.toLowerCase()],
+    }) as unknown as Request;
+
+  const padded = "ya29.a0AfH6SMBx_test-token+slash/pad==";
+  assert.equal(extractRequestToken(mockReq({ authorization: `Bearer ${padded}` })), padded);
+  assert.equal(extractRequestToken(mockReq({ "x-google-token": padded })), padded);
+  assert.equal(extractRequestToken(mockReq({ authorization: "Bearer short" })), "");
+  assert.equal(extractRequestToken(mockReq({ authorization: `Bearer ${padded} injected` })), "");
+  assert.equal(extractRequestToken(mockReq({ "x-google-token": "bad\ntoken_with_newline_12345" })), "");
+});
+
+test("WORKSPACE_SCOPES includes userinfo.email for ALLOWED_EMAILS and excludes cloud-platform", () => {
+  const scopes = [...WORKSPACE_SCOPES] as string[];
+  assert.equal(scopes.includes("openid"), true);
+  assert.equal(scopes.includes("https://www.googleapis.com/auth/userinfo.email"), true);
+  assert.equal(scopes.includes("https://www.googleapis.com/auth/cloud-platform"), false);
+});
+
+test("readBodyWithLimit enforces streaming byte caps even without Content-Length", async () => {
+  const smallResp = new Response(new Uint8Array([1, 2, 3, 4]));
+  const buf = await readBodyWithLimit(smallResp, 8);
+  assert.equal(buf.byteLength, 4);
+
+  const oversizedResp = new Response(new Uint8Array(64));
+  await assert.rejects(() => readBodyWithLimit(oversizedResp, 16), /exceeded 16 bytes/);
+});
+
+test("isSafePendingWriteUrl restricts queued OAuth writes strictly to Google Sheets v4 over HTTPS", () => {
+  assert.equal(
+    isSafePendingWriteUrl("https://sheets.googleapis.com/v4/spreadsheets/1AbC_dEf/values:batchUpdate"),
+    true
+  );
+  assert.equal(isSafePendingWriteUrl("http://sheets.googleapis.com/v4/spreadsheets/1AbC/values:batchUpdate"), false);
+  assert.equal(isSafePendingWriteUrl("https://evil.example/v4/spreadsheets/1AbC"), false);
+  assert.equal(isSafePendingWriteUrl("https://user:pass@sheets.googleapis.com/v4/spreadsheets/1AbC"), false);
+  assert.equal(isSafePendingWriteUrl("https://sheets.googleapis.com/other/path"), false);
+  assert.equal(isSafePendingWriteUrl(""), false);
+});
+
+test("hasRequiredGoogleScope fails closed when scope is missing or lacks app permissions", () => {
+  assert.equal(hasRequiredGoogleScope(undefined), false);
+  assert.equal(hasRequiredGoogleScope(""), false);
+  assert.equal(hasRequiredGoogleScope("openid https://www.googleapis.com/auth/userinfo.email"), false);
+  assert.equal(
+    hasRequiredGoogleScope("openid https://www.googleapis.com/auth/spreadsheets"),
+    true
+  );
+  assert.equal(
+    hasRequiredGoogleScope("https://www.googleapis.com/auth/drive.file"),
+    true
+  );
+});
+
+test("safeClientRasterMime whitelists raster types and blocks SVG or HTML MIME strings", () => {
+  assert.equal(safeClientRasterMime("image/png; charset=utf-8"), "image/png");
+  assert.equal(safeClientRasterMime("image/jpg"), "image/jpeg");
+  assert.equal(safeClientRasterMime("image/webp"), "image/webp");
+  assert.equal(safeClientRasterMime("image/svg+xml"), "image/jpeg");
+  assert.equal(safeClientRasterMime("text/html"), "image/jpeg");
+});
+
+test("comparableValue extracts OCR tag prices and runs in linear time on adversarial OCR strings", () => {
+  assert.equal(comparableValue("Comparable value: $19.95"), "19.95");
+  assert.equal(comparableValue("COMPARABLEVALUE S11.00"), "11.00");
+  assert.equal(comparableValue("Compare at €12,50"), "12.50");
+
+  const adversarial = "compar".repeat(10_000);
+  const t0 = performance.now();
+  assert.equal(comparableValue(adversarial), "");
+  assert.ok(performance.now() - t0 < 100, "comparableValue must stay linear on repeated prefixes");
 });

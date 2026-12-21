@@ -172,38 +172,48 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
 // so DNS rebinding cannot pivot to loopback, RFC1918, Docker host or cloud metadata.
 const ssrfSafeDispatcher = new Agent({
   connect: {
-    lookup(hostname, _options, callback) {
+    lookup(hostname, options, callback) {
+      const wantAll = Boolean((options as { all?: boolean } | undefined)?.all);
+      const replySuccess = (records: Array<{ address: string; family: number }>) => {
+        const first = records[0];
+        if (wantAll) {
+          callback(null, records as never, first.family as 4 | 6);
+        } else {
+          callback(null, first.address as never, first.family as 4 | 6);
+        }
+      };
+      const replyError = (err: Error) => {
+        if (wantAll) callback(err, [] as never, 4);
+        else callback(err, "" as never, 4);
+      };
+
       const clean = hostname.replace(/^\[|\]$/g, "");
       if (net.isIP(clean)) {
         if (isPrivateOrReservedIp(clean)) {
-          callback(new Error(`Blocked private or reserved IP: ${clean}`), [], 4);
+          replyError(new Error(`Blocked private or reserved IP: ${clean}`));
           return;
         }
         const family = net.isIP(clean) as 4 | 6;
-        callback(null, [{ address: clean, family }], family);
+        replySuccess([{ address: clean, family }]);
         return;
       }
       dns
         .lookup(hostname, { all: true, verbatim: true })
         .then((records) => {
           if (!records || records.length === 0) {
-            callback(new Error(`DNS lookup returned no records for ${hostname}`), [], 4);
+            replyError(new Error(`DNS lookup returned no records for ${hostname}`));
             return;
           }
           for (const rec of records) {
             if (isPrivateOrReservedIp(rec.address)) {
-              callback(
-                new Error(`Blocked DNS resolution to non-public IP for ${hostname}`),
-                [],
-                4
-              );
+              replyError(new Error(`Blocked DNS resolution to non-public IP for ${hostname}`));
               return;
             }
           }
-          callback(null, records, records[0].family as 4 | 6);
+          replySuccess(records);
         })
         .catch((err: unknown) => {
-          callback(err instanceof Error ? err : new Error(String(err)), [], 4);
+          replyError(err instanceof Error ? err : new Error(String(err)));
         });
     },
   },
@@ -258,7 +268,17 @@ export async function ssrfSafeFetch(
 
 /** Reads a response body up to maxBytes, aborting immediately if exceeded. */
 export async function readBodyWithLimit(
-  res: UndiciResponse,
+  res: {
+    headers: { get(name: string): string | null };
+    body: {
+      cancel(): Promise<void>;
+      getReader(): {
+        read(): Promise<{ done: boolean; value?: Uint8Array }>;
+        cancel(): Promise<void>;
+        releaseLock(): void;
+      };
+    } | null;
+  },
   maxBytes: number
 ): Promise<Buffer> {
   const contentLength = Number(res.headers.get("content-length"));
@@ -658,12 +678,12 @@ export function shouldRequireApiAuth(req: Request): boolean {
   return false;
 }
 
-function extractRequestToken(req: Request): string {
+export function extractRequestToken(req: Request): string {
   const auth = req.header("authorization") || "";
-  const m = auth.match(/^Bearer\s+([\w.\-~+/]{20,4096})$/i);
+  const m = auth.match(/^Bearer\s+([\w.\-~+/=]{20,4096})$/i);
   if (m) return m[1];
   const xToken = (req.header("x-google-token") || "").trim();
-  if (/^[\w.\-~+/]{20,4096}$/.test(xToken)) return xToken;
+  if (/^[\w.\-~+/=]{20,4096}$/.test(xToken)) return xToken;
   return "";
 }
 
@@ -687,6 +707,16 @@ export function verifyOAuthAudience(
   );
 }
 
+const MAX_TOKEN_CACHE_ENTRIES = 500;
+const MAX_TOKENINFO_BYTES = 64 * 1024;
+
+export function hasRequiredGoogleScope(scope: string | undefined): boolean {
+  return (
+    typeof scope === "string" &&
+    /googleapis\.com\/auth\/(spreadsheets|drive|generative-language)/.test(scope)
+  );
+}
+
 async function verifyGoogleAccessToken(
   token: string,
   expectedClient: string | null
@@ -697,11 +727,6 @@ async function verifyGoogleAccessToken(
   if (cached && cached.expiresAt > now) {
     return { ok: true, email: cached.email };
   }
-  if (tokenCache.size > 500) {
-    for (const [k, v] of tokenCache) {
-      if (v.expiresAt <= now) tokenCache.delete(k);
-    }
-  }
 
   try {
     const res = await fetch("https://www.googleapis.com/oauth2/v3/tokeninfo", {
@@ -711,6 +736,7 @@ async function verifyGoogleAccessToken(
       signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       return {
         ok: false,
         status: 401,
@@ -720,7 +746,8 @@ async function verifyGoogleAccessToken(
         ),
       };
     }
-    const info = (await res.json()) as {
+    const rawBuf = await readBodyWithLimit(res, MAX_TOKENINFO_BYTES);
+    const info = JSON.parse(rawBuf.toString("utf8")) as {
       aud?: string;
       azp?: string;
       scope?: string;
@@ -752,10 +779,7 @@ async function verifyGoogleAccessToken(
       };
     }
 
-    if (
-      info.scope &&
-      !/googleapis\.com\/auth\/(spreadsheets|drive|generative-language)/.test(info.scope)
-    ) {
+    if (!hasRequiredGoogleScope(info.scope)) {
       return {
         ok: false,
         status: 403,
@@ -777,6 +801,16 @@ async function verifyGoogleAccessToken(
           "The Google account must have a verified email address."
         ),
       };
+    }
+
+    if (tokenCache.size >= MAX_TOKEN_CACHE_ENTRIES) {
+      for (const [k, v] of tokenCache) {
+        if (v.expiresAt <= now) tokenCache.delete(k);
+      }
+      if (tokenCache.size >= MAX_TOKEN_CACHE_ENTRIES) {
+        const oldestKey = tokenCache.keys().next().value;
+        if (oldestKey !== undefined) tokenCache.delete(oldestKey);
+      }
     }
 
     const ttlSec = Math.min(300, expiresIn);

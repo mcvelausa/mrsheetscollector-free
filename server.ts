@@ -8,7 +8,7 @@ import { readPhotoText, warmUpOcr } from "./ai/ocr";
 import { describePhoto, OBJECT_NAMES, warmUpVision } from "./ai/vision";
 import { checkOwnership, EmptyQueryError, type CheckOwnershipInput } from "./shared/ownership";
 import { COLOR_NAMES } from "./ai/color";
-import { readPhotoBarcodes } from "./ai/barcode";
+import { readPhotoBarcodes, shouldLookupBarcodesOnline } from "./ai/barcode";
 import sharp from "sharp";
 import { fileURLToPath } from "url";
 import {
@@ -534,24 +534,37 @@ async function fetchHtmlMetaImages(pageUrl: string, timeoutMs = 5000): Promise<s
   }
 }
 
+const MAX_API_JSON_BYTES = 256 * 1024;
+
+async function fetchJsonSafe<T>(url: string, timeoutMs = 6000): Promise<T | null> {
+  try {
+    const { response: resp } = await ssrfSafeFetch(url, {
+      timeoutMs,
+      maxRedirects: 2,
+      headers: { Accept: "application/json", "User-Agent": "MrSheetsCollector/1.0" },
+    });
+    if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
+      return null;
+    }
+    const buf = await readBodyWithLimit(resp, MAX_API_JSON_BYTES);
+    return JSON.parse(buf.toString("utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchOpenLibraryCover(query: string): Promise<{
   imageBase64: string;
   mimeType: string;
   sourceUrl: string;
 } | null> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const resp = await fetch(
-      `https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=5`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (!resp.ok) return null;
-
-    const data = (await resp.json()) as {
+    const data = await fetchJsonSafe<{
       docs?: Array<{ cover_i?: number }>;
-    };
+    }>(`https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&limit=5`, 6000);
+    if (!data) return null;
+
     const coverId = data.docs?.find((d) => typeof d.cover_i === "number" && Number.isInteger(d.cover_i) && d.cover_i > 0)?.cover_i;
     if (!coverId) return null;
 
@@ -568,22 +581,18 @@ async function fetchWikipediaImage(query: string): Promise<{
   sourceUrl: string;
 } | null> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const resp = await fetch(
-      `https://es.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
-        query
-      )}&gsrlimit=3&prop=pageimages&piprop=thumbnail&pithumbsize=600&format=json`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (!resp.ok) return null;
-
-    const data = (await resp.json()) as {
+    const data = await fetchJsonSafe<{
       query?: {
         pages?: Record<string, { thumbnail?: { source?: string } }>;
       };
-    };
+    }>(
+      `https://es.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+        query
+      )}&gsrlimit=3&prop=pageimages&piprop=thumbnail&pithumbsize=600&format=json`,
+      6000
+    );
+    if (!data) return null;
+
     const pages = Object.values(data.query?.pages || {});
     for (const p of pages) {
       if (p.thumbnail?.source) {
@@ -618,6 +627,7 @@ async function startServer() {
   const apiRateLimit = createRateLimiter({ windowMs: 60_000, max: 180 });
   const heavyRateLimit = createRateLimiter({ windowMs: 60_000, max: 35 });
   const localVisionLimiter = createConcurrencyLimiter(2, 8);
+  const thumbLimiter = createConcurrencyLimiter(4, 32);
 
   const allowLan = /^(true|1|yes|on)$/i.test(process.env.ALLOW_LAN?.trim() ?? "");
 
@@ -1138,7 +1148,8 @@ ${JSON.stringify(formattedRows)}
       const hasReference = Boolean(refBase64 || refHost);
 
       // 1. Without a visual/source reference, try fast OpenLibrary & Wikipedia thumbnails first
-      if (!hasReference) {
+      //    (skipped in AI_LOCAL_ONLY mode unless online lookups are explicitly enabled)
+      if (!hasReference && shouldLookupBarcodesOnline()) {
         const isBookLike = /c[oó]mic|manga|libro|novela|tomo|batman|spider|x-men|marvel|dc/i.test(
           `${collectionName} ${query}`
         );
@@ -1210,7 +1221,7 @@ ${JSON.stringify(formattedRows)}
       }
 
       // 3. Last-resort fallback for reference searches if no grounded og:image succeeded
-      if (hasReference) {
+      if (hasReference && shouldLookupBarcodesOnline()) {
         const isBookLike = /c[oó]mic|manga|libro|novela|tomo|batman|spider|x-men|marvel|dc/i.test(
           `${collectionName} ${query}`
         );
@@ -1298,20 +1309,28 @@ ${JSON.stringify(formattedRows)}
       res.status(400).end();
       return;
     }
-    const photo = await fetchImageAsBase64(target);
-    if (!photo) {
-      res.status(502).end();
-      return;
-    }
     try {
-      const small = await sharp(Buffer.from(photo.imageBase64, "base64"), SHARP_SAFE_OPTS)
-        .rotate()
-        .resize({ width: 320, height: 320, fit: "inside", withoutEnlargement: true })
-        .jpeg({ quality: 85 })
-        .toBuffer();
+      const small = await thumbLimiter(async () => {
+        const photo = await fetchImageAsBase64(target);
+        if (!photo) return null;
+        return sharp(Buffer.from(photo.imageBase64, "base64"), SHARP_SAFE_OPTS)
+          .rotate()
+          .resize({ width: 320, height: 320, fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: 85 })
+          .toBuffer();
+      });
+      if (!small) {
+        res.status(502).end();
+        return;
+      }
       res.set("Cache-Control", "private, max-age=86400");
       res.type("image/jpeg").send(small);
-    } catch {
+    } catch (error) {
+      const status = (error as { status?: number })?.status;
+      if (status === 429) {
+        res.status(429).end();
+        return;
+      }
       res.status(415).end();
     }
   });
@@ -1708,8 +1727,21 @@ Reglas:
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, "dist");
-    app.use(express.static(distDir, { dotfiles: "deny" }));
+    app.use(
+      express.static(distDir, {
+        dotfiles: "deny",
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath);
+          if (base === "index.html" || base === "sw.js" || base === "manifest.webmanifest") {
+            res.setHeader("Cache-Control", "no-cache");
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          }
+        },
+      })
+    );
     app.get("*", (_req: Request, res: Response) => {
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(path.join(distDir, "index.html"));
     });
   }

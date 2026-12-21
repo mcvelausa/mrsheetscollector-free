@@ -21,6 +21,16 @@ export function isHeicFile(file: File): boolean {
   return /^image\/hei[cf](-sequence)?$/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
 }
 
+/** Normalizes a MIME string to a safe raster image type (never SVG/HTML). */
+export function safeClientRasterMime(raw: unknown): string {
+  const m = String(raw ?? "image/jpeg")
+    .toLowerCase()
+    .split(";")[0]
+    .trim()
+    .replace("image/jpg", "image/jpeg");
+  return ALLOWED_RASTER_TYPES.has(m) ? m : "image/jpeg";
+}
+
 /** True for safe raster photos and HEIC/HEIF (explicitly rejects SVG/XML). */
 export function isImageFile(file: File): boolean {
   if (/\.svgz?$/i.test(file.name) || /svg/i.test(file.type)) return false;

@@ -57,6 +57,8 @@ declare global {
 }
 
 export const WORKSPACE_SCOPES = [
+  "openid",
+  "https://www.googleapis.com/auth/userinfo.email",
   "https://www.googleapis.com/auth/spreadsheets",
   "https://www.googleapis.com/auth/drive.file",
   // drive.file only shows files this app created; listing the names of every

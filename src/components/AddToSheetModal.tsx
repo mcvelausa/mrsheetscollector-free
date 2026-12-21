@@ -10,6 +10,7 @@ import {
   uploadPhotoToDrive,
 } from "../lib/workspaceApi";
 import { buildImageFormula } from "../lib/driveImage";
+import { comparableValue } from "../../shared/barcodeText";
 import type { BarcodeFound } from "../lib/ocr";
 import { t } from "../lib/i18n";
 import RowEditorModal from "./RowEditorModal";
@@ -48,20 +49,7 @@ const STOCK_HEADER = /stock|existencias|cantidad|unidades/i;
 const OBJECT_HEADER = /^\s*(tipo\s*de\s*)?objeto\b/i;
 const COLOR_HEADER = /^\s*colou?r\b/i;
 export const PVP_HEADER = /\bp\.?v\.?p\b|precio\s*(de\s*)?venta/i;
-
-/**
- * Price after "Comparable value" / "Compare at" on a shop tag, as "xx.xx".
- * The reader often takes "$" for "S" ("COMPARABLEVALUE S11.00").
- */
-export function comparableValue(text: string): string {
-  const flat = text.replace(/\s+/g, " ");
-  const m = flat.match(
-    /compar\w*\s*(?:value|valor|price|precio|at|a)?\s*[:\-]?\s*(?:[$S€]|usd|eur)?\s*(\d{1,5}(?:[.,]\d{1,2})?)/i
-  );
-  if (!m) return "";
-  const n = Number(m[1].replace(",", "."));
-  return Number.isFinite(n) && n > 0 ? n.toFixed(2) : "";
-}
+export { comparableValue };
 const TITLE_HEADER = /t[ií]tulo|title|nombre|name|producto|product|obra|serie/i;
 
 /** EAN-13 / UPC / ISBN / ISSN go to the EAN13 column; the rest to CODE128. */

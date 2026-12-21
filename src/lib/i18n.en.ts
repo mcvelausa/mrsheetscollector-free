@@ -235,6 +235,7 @@ export const EN: Record<string, string> = {
   "Es la dirección de este ordenador en tu wifi: el iPhone tiene que estar en la misma red y el ordenador encendido con la app en marcha.": "This is this computer's address on your Wi-Fi: the iPhone must be on the same network, with the computer on and the app running.",
   "Escanear código de barras": "Scan barcode",
   "Escribe al menos un producto (uno por línea).": "Type at least one product (one per line).",
+  "Máximo 200 líneas a la vez. Divide la lista en bloques más pequeños.": "200 lines at once maximum. Split the list into smaller batches.",
   "Escribe tus proveedores en ⚙ Administración (separados por comas).": "Type your suppliers in ⚙ Administration (separated by commas).",
   "Escribe un nombre o código, o añade una foto": "Type a name or code, or add a photo",
   "Escribe un nombre para la colección (por ejemplo, Figuras o Vinilos).": "Type a name for the collection (for example, Figures or Vinyl).",
@@ -657,4 +658,5 @@ export const EN: Record<string, string> = {
   "¿Qué funciona?": "What works?",
   "¿Qué pasa si se borra un campo de una colección?": "What happens if a field is deleted from a collection?",
   "— Sin proveedor —": "— No supplier —",
+  "La imagen supera el tamaño máximo permitido (10 MB).": "The image exceeds the maximum allowed size (10 MB).",
 };

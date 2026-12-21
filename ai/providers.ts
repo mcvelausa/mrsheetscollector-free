@@ -13,6 +13,9 @@ import { GoogleGenAI } from "@google/genai";
 import { OAuth2Client } from "google-auth-library";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Agent, fetch as undiciFetch } from "undici";
+import { readBodyWithLimit } from "./security";
+
+const MAX_LOCAL_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
 
 export type AiProviderId = "google" | "claude" | "gemma";
 
@@ -150,7 +153,7 @@ const googleAccountStore = new AsyncLocalStorage<GoogleAccount | null>();
 export function runWithGoogleAccount<T>(token: unknown, project: unknown, fn: () => T): T {
   const tok = typeof token === "string" ? token.trim() : "";
   const proj = typeof project === "string" ? project.trim() : "";
-  const valid = /^[\w.\-~+/]{20,4096}$/.test(tok);
+  const valid = /^[\w.\-~+/=]{20,4096}$/.test(tok);
   return googleAccountStore.run(
     valid ? { token: tok, project: /^[a-z][a-z0-9-]{4,62}$/.test(proj) ? proj : undefined } : null,
     fn
@@ -637,6 +640,7 @@ async function gemmaGenerateJson({
   const decoder = new TextDecoder();
   let buffer = "";
   let output = "";
+  let totalBytes = 0;
   const handleLine = (line: string) => {
     if (!line.trim()) return;
     const chunk = JSON.parse(line) as {
@@ -647,6 +651,17 @@ async function gemmaGenerateJson({
     output += chunk.message?.content ?? "";
   };
   for await (const part of res.body) {
+    totalBytes += part.byteLength;
+    if (totalBytes > MAX_LOCAL_AI_RESPONSE_BYTES) {
+      await res.body.cancel().catch(() => {});
+      throw new AiProviderError(
+        502,
+        L(
+          "La respuesta de Ollama superó el tamaño máximo permitido.",
+          "Ollama's response exceeded the maximum allowed size."
+        )
+      );
+    }
     buffer += decoder.decode(part, { stream: true });
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
@@ -751,10 +766,24 @@ async function llamaCppGenerateJson({
     throw unreachable();
   }
 
-  const data = (await res.json().catch(() => ({}))) as {
+  let data: {
     choices?: Array<{ message?: { content?: string } }>;
     error?: { message?: string } | string;
-  };
+  } = {};
+  try {
+    const rawBuf = await readBodyWithLimit(res, MAX_LOCAL_AI_RESPONSE_BYTES);
+    data = JSON.parse(rawBuf.toString("utf8")) as typeof data;
+  } catch (err) {
+    if (err instanceof Error && /exceeds size limit|exceeded/i.test(err.message)) {
+      throw new AiProviderError(
+        502,
+        L(
+          "La respuesta de la IA local superó el tamaño máximo permitido.",
+          "The local AI response exceeded the maximum allowed size."
+        )
+      );
+    }
+  }
   if (!res.ok) {
     const msg = typeof data.error === "string" ? data.error : data.error?.message;
     throw new AiProviderError(

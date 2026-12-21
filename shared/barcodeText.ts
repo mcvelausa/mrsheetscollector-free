@@ -58,3 +58,17 @@ export function barcodesFromText(lines: string[]): BarcodeFromText[] {
   }
   return results;
 }
+
+/**
+ * Price after "Comparable value" / "Compare at" on a shop tag, as "xx.xx".
+ * The reader often takes "$" for "S" ("COMPARABLEVALUE S11.00").
+ */
+export function comparableValue(text: string): string {
+  const flat = String(text ?? "").slice(0, 4000).replace(/\s+/g, " ");
+  const m = flat.match(
+    /\bcompar[a-z]{0,15}\b\s*(?:value|valor|price|precio|at|a)?\s*[:\-]?\s*(?:[$S€]|usd|eur)?\s*(\d{1,5}(?:[.,]\d{1,2})?)/i
+  );
+  if (!m) return "";
+  const n = Number(m[1].replace(",", "."));
+  return Number.isFinite(n) && n > 0 ? n.toFixed(2) : "";
+}

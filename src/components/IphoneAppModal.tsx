@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, PlusSquare, Share, Smartphone, X } from "lucide-react";
 import QRCode from "qrcode";
+import { safeExternalHref } from "../lib/driveImage";
 import { t, tj } from "../lib/i18n";
 
 /** True when the app is already running from the iPhone home screen. */
@@ -23,7 +24,8 @@ function isIos(): boolean {
  * address the app is opened from is used.
  */
 const APP_URL: string =
-  (import.meta.env.VITE_PUBLIC_APP_URL as string | undefined)?.trim() || `${window.location.origin}/`;
+  safeExternalHref(import.meta.env.VITE_PUBLIC_APP_URL as string | undefined) ||
+  `${window.location.origin}/`;
 
 /** Steps to install MrSheetsCollector on the iPhone home screen. */
 export default function IphoneAppModal({ onClose }: { onClose: () => void }) {

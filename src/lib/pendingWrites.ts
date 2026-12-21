@@ -144,8 +144,27 @@ export function clearPendingWrites(): Promise<void> {
 
 // ---- Sending them ----
 
+/** Only allow replaying queued offline writes against the official Google Sheets v4 API. */
+export function isSafePendingWriteUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.hostname.toLowerCase() === "sheets.googleapis.com" &&
+      parsed.pathname.startsWith("/v4/spreadsheets/")
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Uploads a waiting photo to Drive and writes it in its cell. */
 async function sendPhoto(token: string, w: PendingWrite): Promise<Response> {
+  if (!/^[a-zA-Z0-9_-]{1,200}$/.test(w.spreadsheetId || "")) {
+    return new Response("Invalid spreadsheetId", { status: 400 });
+  }
   const { areDrivePhotosPublic, ensureFotosSubfolder, uploadPhotoToDrive } = await import("./workspaceApi");
   const p = w.photo!;
   let cellValue: string;
@@ -215,8 +234,15 @@ export function flushPendingWrites(token: string): Promise<FlushResult> {
     let list = await load();
     while (list.length > 0) {
       const w = list[0];
-      // Drop edits queued under a different Google account so data never crosses accounts.
-      if (w.ownerEmail && currentEmail && w.ownerEmail.toLowerCase() !== currentEmail) {
+      // Drop edits queued under a different Google account (or when current account email is unknown)
+      // so data and OAuth tokens never cross accounts.
+      if (w.ownerEmail && (!currentEmail || w.ownerEmail.toLowerCase() !== currentEmail)) {
+        result.failed++;
+        list = list.slice(1);
+        await save(list);
+        continue;
+      }
+      if (w.kind !== "photo" && !isSafePendingWriteUrl(w.url)) {
         result.failed++;
         list = list.slice(1);
         await save(list);

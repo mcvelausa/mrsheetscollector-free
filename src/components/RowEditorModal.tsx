@@ -21,7 +21,7 @@ import AiSuggestButton from "./AiSuggestButton";
 import { useSuppliers } from "../lib/suppliers";
 import { NAME_HEADER, suggestTargetFor, type SuggestInput } from "../lib/aiSuggest";
 import { readTextFromImage } from "../lib/ocr";
-import { IMAGE_ACCEPT, isImageFile, toUsableImage } from "../lib/heic";
+import { IMAGE_ACCEPT, isImageFile, safeClientRasterMime, toUsableImage } from "../lib/heic";
 
 interface RowEditorModalProps {
   token: string;
@@ -197,7 +197,7 @@ export default function RowEditorModal({
       if (!res.ok || !data.imageBase64) {
         throw new Error(data.error || t("No se pudo descargar una imagen de ese enlace."));
       }
-      const mimeType = data.mimeType || "image/jpeg";
+      const mimeType = safeClientRasterMime(data.mimeType);
       const bytes = Uint8Array.from(atob(data.imageBase64), (c) => c.charCodeAt(0));
       const ext = mimeType.split("/")[1]?.replace("jpeg", "jpg") || "jpg";
       const baseName = (imageQuery || "foto").replace(/[^\p{L}\p{N}]+/gu, "_").slice(0, 60);
@@ -231,7 +231,7 @@ export default function RowEditorModal({
       });
       const data = (await res.json()) as { imageBase64?: string | null; mimeType?: string | null };
       if (res.ok && data.imageBase64) {
-        const type = data.mimeType || "image/jpeg";
+        const type = safeClientRasterMime(data.mimeType);
         const bytes = Uint8Array.from(atob(data.imageBase64), (c) => c.charCodeAt(0));
         return new File([bytes], "foto", { type });
       }
@@ -248,7 +248,7 @@ export default function RowEditorModal({
       }
       if (res.ok) {
         const blob = await res.blob();
-        return new File([blob], "foto", { type: blob.type || "image/jpeg" });
+        return new File([blob], "foto", { type: safeClientRasterMime(blob.type) });
       }
     }
     throw new Error(t("No se pudo descargar la foto de la fila."));

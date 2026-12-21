@@ -161,7 +161,12 @@ export default function PhotoBatchImport({
     const { token } = latest.current;
     update(item.id, { status: "reading" });
     if (isHeicFile(item.file)) {
-      item.file = await toUsableImage(item.file);
+      const converted = await toUsableImage(item.file);
+      if (converted.size > 10 * 1024 * 1024) {
+        throw new Error(t("La imagen supera el tamaño máximo permitido (10 MB)."));
+      }
+      if (item.preview.startsWith("blob:")) URL.revokeObjectURL(item.preview);
+      item.file = converted;
       update(item.id, { file: item.file, preview: URL.createObjectURL(item.file) });
     }
     const read = await readProductPhoto(item.file);
@@ -317,7 +322,10 @@ export default function PhotoBatchImport({
   };
 
   const addFiles = (files: FileList | File[]) => {
-    const images = Array.from(files).filter(isImageFile);
+    const MAX_FILE_BYTES = 15 * 1024 * 1024;
+    const images = Array.from(files)
+      .filter((f) => isImageFile(f) && f.size > 0 && f.size <= MAX_FILE_BYTES)
+      .slice(0, 100);
     if (images.length === 0) return;
     const fresh: Item[] = images.map((file, i) => ({
       id: `${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
