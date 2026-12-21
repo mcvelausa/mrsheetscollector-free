@@ -27,6 +27,15 @@ export function setSuppliersText(text: string): void {
   window.dispatchEvent(new Event(EVENT));
 }
 
+export function clearSuppliers(): void {
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    // ignore
+  }
+  window.dispatchEvent(new Event(EVENT));
+}
+
 export function getSuppliers(): string[] {
   return [...new Set(getSuppliersText().split(",").map((s) => s.trim()).filter(Boolean))];
 }

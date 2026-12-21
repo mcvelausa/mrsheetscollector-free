@@ -17,7 +17,9 @@ import {
   UserRound,
 } from "lucide-react";
 import AiProviderSelect from "./AiProviderSelect";
-import { GOOGLE_PROJECT_ID, preloadGoogleIdentity, requestGeminiPermission } from "../lib/firebaseAuth";
+import { getGoogleProjectId, preloadGoogleIdentity, requestGeminiPermission } from "../lib/firebaseAuth";
+import { safeExternalHref } from "../lib/driveImage";
+import { areDrivePhotosPublic, setDrivePhotosPublic } from "../lib/workspaceApi";
 import IphoneAppModal from "./IphoneAppModal";
 import type { DriveFolderInfo } from "../types/inventory";
 import { DEFAULT_SUPPLIERS, useSuppliersText } from "../lib/suppliers";
@@ -94,6 +96,7 @@ export default function AdminPage({
   const searchFields = useSearchFieldsText();
   const lang = useLang();
   const [showIphone, setShowIphone] = useState(false);
+  const [publicPhotos, setPublicPhotos] = useState(() => areDrivePhotosPublic());
   const geminiAccount = useGeminiAccountStatus();
   const [connecting, setConnecting] = useState(false);
   const [provider, setProvider] = useState(getSelectedAiProvider());
@@ -157,7 +160,10 @@ export default function AdminPage({
           ) : folder ? (
             <div className="flex items-center gap-2">
               <a
-                href={folder.url}
+                href={
+                  safeExternalHref(folder.url) ||
+                  `https://drive.google.com/drive/folders/${encodeURIComponent(folder.id)}`
+                }
                 target="_blank"
                 rel="noopener noreferrer"
                 title={t("Abrir carpeta en Google Drive")}
@@ -204,6 +210,26 @@ export default function AdminPage({
               <option value="__other__">{t("Otra carpeta / nueva carpeta…")}</option>
             </select>
           ) : null}
+          <div className="pt-2 border-t border-stone-100 space-y-1.5">
+            <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+              <span className="text-xs font-medium text-stone-700">
+                {t("Fotos visibles por enlace para vista previa =IMAGE()")}
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={publicPhotos}
+                onChange={(e) => {
+                  setPublicPhotos(e.target.checked);
+                  setDrivePhotosPublic(e.target.checked);
+                }}
+                className="w-5 h-5 rounded border-stone-300 accent-emerald-600 cursor-pointer shrink-0"
+              />
+            </label>
+            <p className="text-[11px] text-stone-500 leading-snug">
+              {t("Activado: al subir fotos se permite verlas con el enlace para que Google Sheets muestre la miniatura en la celda. Desactívalo para mantener las fotos nuevas privadas solo para tu cuenta.")}
+            </p>
+          </div>
         </Card>
 
         {/* AI */}
@@ -244,7 +270,7 @@ export default function AdminPage({
                 onClick={async () => {
                   setConnecting(true);
                   try {
-                    await addGoogleAccountGemini(requestGeminiPermission, GOOGLE_PROJECT_ID);
+                    await addGoogleAccountGemini(requestGeminiPermission, getGoogleProjectId());
                   } finally {
                     setConnecting(false);
                   }

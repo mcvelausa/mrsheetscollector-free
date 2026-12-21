@@ -73,7 +73,8 @@ export default function BarcodeScanner({ onDetected, onClose }: BarcodeScannerPr
             full.height = h;
             full.getContext("2d")!.drawImage(video, 0, 0, w, h);
             const blob = await new Promise<Blob | null>((r) => full.toBlob(r, "image/jpeg", 0.9));
-            const frame = new File([blob ?? new Blob()], `escaneo-${found.code}.jpg`, { type: "image/jpeg" });
+            const safeCode = found.code.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "codigo";
+            const frame = new File([blob ?? new Blob()], `escaneo-${safeCode}.jpg`, { type: "image/jpeg" });
             detectedRef.current(found, frame);
             return;
           }

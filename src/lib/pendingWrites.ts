@@ -4,7 +4,8 @@
  * sent to Google, in order, when there is a connection again.
  */
 import { useEffect, useState } from "react";
-import { GOOGLE_CACHE_PREFIX, idbEntries, idbGet, idbSet, OFFLINE_TOKEN } from "./offline";
+import { buildImageFormula } from "./driveImage";
+import { getRememberedUser, GOOGLE_CACHE_PREFIX, idbEntries, idbGet, idbSet, OFFLINE_TOKEN } from "./offline";
 
 export interface PendingWrite {
   id: string;
@@ -20,6 +21,8 @@ export interface PendingWrite {
   rowNumber?: number;
   changes?: Record<number, string | number>;
   values?: Array<string | number>;
+  /** Account email that queued the edit (prevents cross-account replay). */
+  ownerEmail?: string | null;
   at: number;
 }
 
@@ -123,6 +126,7 @@ export function queueWrite(w: Omit<PendingWrite, "id" | "at">): Promise<void> {
   return serial(async () => {
     const item: PendingWrite = {
       ...w,
+      ownerEmail: w.ownerEmail ?? getRememberedUser()?.email ?? null,
       id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       at: Date.now(),
     };
@@ -131,16 +135,26 @@ export function queueWrite(w: Omit<PendingWrite, "id" | "at">): Promise<void> {
   });
 }
 
+/** Clears all queued offline edits (e.g. on sign-out). */
+export function clearPendingWrites(): Promise<void> {
+  return serial(async () => {
+    await save([]);
+  });
+}
+
 // ---- Sending them ----
 
 /** Uploads a waiting photo to Drive and writes it in its cell. */
 async function sendPhoto(token: string, w: PendingWrite): Promise<Response> {
-  const { ensureFotosSubfolder, uploadPhotoToDrive } = await import("./workspaceApi");
+  const { areDrivePhotosPublic, ensureFotosSubfolder, uploadPhotoToDrive } = await import("./workspaceApi");
   const p = w.photo!;
-  let url: string;
+  let cellValue: string;
   try {
     const fotos = await ensureFotosSubfolder(token, p.folderId);
-    url = (await uploadPhotoToDrive(token, p.file, fotos.id)).directImageUrl;
+    const uploaded = await uploadPhotoToDrive(token, p.file, fotos.id);
+    cellValue = areDrivePhotosPublic()
+      ? buildImageFormula(uploaded.directImageUrl)
+      : uploaded.viewUrl;
   } catch (err) {
     const e = err as Error;
     if (e.name === "WorkspaceAuthError") return new Response("", { status: 401 });
@@ -158,7 +172,7 @@ async function sendPhoto(token: string, w: PendingWrite): Promise<Response> {
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         valueInputOption: "USER_ENTERED",
-        data: [{ range: `'${w.tabTitle.replace(/'/g, "''")}'!${col}${w.rowNumber}`, values: [[`=IMAGE("${url}")`]] }],
+        data: [{ range: `'${w.tabTitle.replace(/'/g, "''")}'!${col}${w.rowNumber}`, values: [[cellValue]] }],
       }),
     }
   );
@@ -197,9 +211,17 @@ export function flushPendingWrites(token: string): Promise<FlushResult> {
       result.left = (await load()).length;
       return result;
     }
+    const currentEmail = getRememberedUser()?.email?.toLowerCase() ?? null;
     let list = await load();
     while (list.length > 0) {
       const w = list[0];
+      // Drop edits queued under a different Google account so data never crosses accounts.
+      if (w.ownerEmail && currentEmail && w.ownerEmail.toLowerCase() !== currentEmail) {
+        result.failed++;
+        list = list.slice(1);
+        await save(list);
+        continue;
+      }
       let res: Response;
       try {
         res = w.kind === "photo" ? await sendPhoto(token, w) : await fetch(w.url, {

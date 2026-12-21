@@ -2,6 +2,7 @@
 node_modules/
 dist/
 server.js
+server.mjs
 
 # Downloaded / generated assets (npm run models, scripts/copy-ocr-assets.mjs)
 models/
@@ -12,7 +13,7 @@ public/ort/
 .env
 .env.*
 !.env.example
-firebase-applet-config.json
+firebase-applet-config*.json
 
 # Local tooling (contains machine-specific paths)
 .claude/

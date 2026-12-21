@@ -41,7 +41,7 @@ export const COLOR_NAMES: string[] = PALETTE.map(([name]) => name);
 const LAB_PALETTE = PALETTE.flatMap(([name, rgbs]) => rgbs.map((rgb) => ({ name, lab: toLab(rgb) })));
 
 export async function dominantColorName(image: Buffer): Promise<string> {
-  const img = sharp(image).rotate();
+  const img = sharp(image, { limitInputPixels: 64_000_000 }).rotate();
   const { width = 0, height = 0 } = await img.metadata();
   if (!width || !height) return "";
   const { data } = await img

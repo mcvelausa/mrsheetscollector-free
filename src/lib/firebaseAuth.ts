@@ -4,9 +4,10 @@ import {
   signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
+  type Auth,
   type User,
 } from "firebase/auth";
-import firebaseConfig from "../../firebase-applet-config.json";
+import { setApiAuthToken } from "./apiAuth";
 import { t } from "./i18n";
 
 export interface AuthUser {
@@ -22,6 +23,19 @@ interface GisTokenResponse {
 
 interface GisTokenClient {
   requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+}
+
+interface RuntimeClientConfig {
+  firebase: {
+    projectId: string;
+    appId: string;
+    apiKey: string;
+    authDomain: string;
+    storageBucket: string;
+    messagingSenderId: string;
+    measurementId: string;
+  };
+  oAuthClientId: string;
 }
 
 declare global {
@@ -42,9 +56,6 @@ declare global {
   }
 }
 
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-const auth = getAuth(app);
-
 export const WORKSPACE_SCOPES = [
   "https://www.googleapis.com/auth/spreadsheets",
   "https://www.googleapis.com/auth/drive.file",
@@ -56,8 +67,59 @@ export const WORKSPACE_SCOPES = [
   "https://www.googleapis.com/auth/generative-language.retriever",
 ] as const;
 
+let resolvedConfig: RuntimeClientConfig | null = null;
+let configPromise: Promise<RuntimeClientConfig> | null = null;
+let authInstance: Auth | null = null;
+
+const EMPTY_CONFIG: RuntimeClientConfig = {
+  firebase: {
+    projectId: "",
+    appId: "",
+    apiKey: "",
+    authDomain: "",
+    storageBucket: "",
+    messagingSenderId: "",
+    measurementId: "",
+  },
+  oAuthClientId: "",
+};
+
+async function loadClientConfig(): Promise<RuntimeClientConfig> {
+  if (resolvedConfig) return resolvedConfig;
+  configPromise ??= fetch("/api/client-config")
+    .then(async (res) => {
+      if (!res.ok) return EMPTY_CONFIG;
+      const data = (await res.json()) as Partial<RuntimeClientConfig>;
+      resolvedConfig = {
+        firebase: { ...EMPTY_CONFIG.firebase, ...(data.firebase ?? {}) },
+        oAuthClientId: String(data.oAuthClientId ?? "").trim(),
+      };
+      return resolvedConfig;
+    })
+    .catch(() => EMPTY_CONFIG)
+    .finally(() => {
+      configPromise = null;
+    });
+  return configPromise;
+}
+
+function getFirebaseAuth(): Auth | null {
+  if (authInstance) return authInstance;
+  const fb = resolvedConfig?.firebase;
+  if (!fb?.apiKey || !fb.projectId) return null;
+  try {
+    const app = getApps().length > 0 ? getApps()[0] : initializeApp(fb);
+    authInstance = getAuth(app);
+    return authInstance;
+  } catch {
+    return null;
+  }
+}
+
 /** Google Cloud project of the sign-in (where Gemini's free quota is used). */
-export const GOOGLE_PROJECT_ID: string = (firebaseConfig as { projectId?: string }).projectId ?? "";
+export function getGoogleProjectId(): string {
+  return resolvedConfig?.firebase.projectId ?? "";
+}
 
 const provider = new GoogleAuthProvider();
 for (const scope of WORKSPACE_SCOPES) {
@@ -99,24 +161,51 @@ let cachedUser: AuthUser | null = null;
 export const initAuth = (
   onAuthSuccess?: (user: AuthUser, token: string) => void,
   onAuthFailure?: () => void
-) => {
-  return onAuthStateChanged(auth, (user: User | null) => {
-    if (cachedAccessToken && (user || cachedUser)) {
-      onAuthSuccess?.(
-        user
-          ? { email: user.email, displayName: user.displayName }
-          : cachedUser!,
-        cachedAccessToken
-      );
+): (() => void) => {
+  let cancelled = false;
+  let unsubFirebase: (() => void) | null = null;
+
+  void loadClientConfig().then(() => {
+    if (cancelled) return;
+    const auth = getFirebaseAuth();
+    if (!auth) {
+      if (cachedAccessToken && cachedUser) {
+        setApiAuthToken(cachedAccessToken);
+        onAuthSuccess?.(cachedUser, cachedAccessToken);
+      } else if (!isSigningIn) {
+        cachedAccessToken = null;
+        cachedUser = null;
+        setApiAuthToken(null);
+        onAuthFailure?.();
+      }
       return;
     }
 
-    if (!isSigningIn) {
-      cachedAccessToken = null;
-      cachedUser = null;
-      onAuthFailure?.();
-    }
+    unsubFirebase = onAuthStateChanged(auth, (user: User | null) => {
+      if (cachedAccessToken && (user || cachedUser)) {
+        setApiAuthToken(cachedAccessToken);
+        onAuthSuccess?.(
+          user
+            ? { email: user.email, displayName: user.displayName }
+            : cachedUser!,
+          cachedAccessToken
+        );
+        return;
+      }
+
+      if (!isSigningIn) {
+        cachedAccessToken = null;
+        cachedUser = null;
+        setApiAuthToken(null);
+        onAuthFailure?.();
+      }
+    });
   });
+
+  return () => {
+    cancelled = true;
+    unsubFirebase?.();
+  };
 };
 
 async function fetchDriveUserProfile(accessToken: string): Promise<AuthUser> {
@@ -174,7 +263,8 @@ export async function googleSignInDirect(): Promise<{
   user: AuthUser;
   accessToken: string;
 }> {
-  const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
+  if (!resolvedConfig) await loadClientConfig();
+  const clientId = resolvedConfig?.oAuthClientId || "";
   if (!clientId) {
     throw new Error(t("Falta oAuthClientId en la configuración de Google."));
   }
@@ -223,6 +313,7 @@ export async function googleSignInDirect(): Promise<{
     const profile = await fetchDriveUserProfile(accessToken);
     cachedAccessToken = accessToken;
     cachedUser = profile;
+    setApiAuthToken(accessToken);
     return { user: profile, accessToken };
   } finally {
     isSigningIn = false;
@@ -233,9 +324,23 @@ export const googleSignIn = async (): Promise<{
   user: AuthUser;
   accessToken: string;
 }> => {
-  const hasGisClient = Boolean(
-    (firebaseConfig as { oAuthClientId?: string }).oAuthClientId
-  );
+  const hasGisClient = Boolean(resolvedConfig?.oAuthClientId);
+  const auth = getFirebaseAuth();
+
+  // If Firebase is not configured on the server, use direct Google OAuth when available.
+  if (!auth) {
+    if (hasGisClient) return googleSignInDirect();
+    await loadClientConfig();
+    const retryAuth = getFirebaseAuth();
+    if (!retryAuth) {
+      if (resolvedConfig?.oAuthClientId) return googleSignInDirect();
+      throw new Error(
+        t("Falta configurar el inicio de sesión de Google en el archivo .env del servidor (GOOGLE_OAUTH_CLIENT_ID o FIREBASE_*).")
+      );
+    }
+  }
+
+  const activeAuth = getFirebaseAuth()!;
   if (hasGisClient && shouldPreferGis()) {
     // Called synchronously from the click handler, so the popup isn't blocked.
     return googleSignInDirect();
@@ -243,7 +348,7 @@ export const googleSignIn = async (): Promise<{
 
   isSigningIn = true;
   try {
-    const result = await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(activeAuth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error(
@@ -256,6 +361,7 @@ export const googleSignIn = async (): Promise<{
     };
     cachedAccessToken = credential.accessToken;
     cachedUser = authUser;
+    setApiAuthToken(cachedAccessToken);
     return { user: authUser, accessToken: cachedAccessToken };
   } catch (firebaseErr: unknown) {
     const errCode =
@@ -285,9 +391,9 @@ export const googleSignIn = async (): Promise<{
       );
     }
 
-    // Fallback to Google Identity Services OAuth Client (uses oAuthClientId from firebase-applet-config.json)
+    // Fallback to Google Identity Services OAuth Client
     if (
-      (firebaseConfig as { oAuthClientId?: string }).oAuthClientId &&
+      resolvedConfig?.oAuthClientId &&
       errCode !== "auth/cancelled-popup-request"
     ) {
       try {
@@ -314,26 +420,31 @@ export const getAccessToken = (): string | null => {
 export const clearCachedToken = (): void => {
   cachedAccessToken = null;
   cachedUser = null;
+  setApiAuthToken(null);
 };
 
 export const logout = async (): Promise<void> => {
   const tokenToRevoke = cachedAccessToken;
   cachedAccessToken = null;
   cachedUser = null;
+  setApiAuthToken(null);
   if (tokenToRevoke && window.google?.accounts?.oauth2?.revoke) {
     window.google.accounts.oauth2.revoke(tokenToRevoke);
   }
-  await auth.signOut().catch(() => {});
+  const auth = getFirebaseAuth();
+  if (auth) {
+    await auth.signOut().catch(() => {});
+  }
 };
 
-/** Permissions for Gemini with your own Google account (as in Google's Gemini OAuth guide). */
+/** Least-privilege permission for Gemini with your own Google account. */
 export const GEMINI_SCOPES = [
   "https://www.googleapis.com/auth/generative-language.retriever",
-  "https://www.googleapis.com/auth/cloud-platform",
 ] as const;
 
 /** Loads Google's sign-in script ahead, so the button opens its window at once. */
 export function preloadGoogleIdentity(): void {
+  void loadClientConfig().catch(() => {});
   void loadGisScript().catch(() => {});
 }
 
@@ -342,7 +453,8 @@ export function preloadGoogleIdentity(): void {
  * new sign-in) and returns a token that also keeps the Sheets/Drive ones.
  */
 export async function requestGeminiPermission(): Promise<string> {
-  const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
+  if (!resolvedConfig) await loadClientConfig();
+  const clientId = resolvedConfig?.oAuthClientId || "";
   if (!clientId) throw new Error(t("Falta oAuthClientId en la configuración de Google."));
   if (!window.google?.accounts?.oauth2) await loadGisScript();
   const oauth2 = window.google?.accounts?.oauth2;

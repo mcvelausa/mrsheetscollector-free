@@ -4,7 +4,8 @@
  * product in the collections.
  */
 import type { CatalogIndexEntry, OwnershipCheckResult } from "../types/inventory";
-import { langHeader, t } from "./i18n";
+import { apiJsonHeaders } from "./apiAuth";
+import { t } from "./i18n";
 import { readTextFromImage, type BarcodeFound } from "./ocr";
 
 export interface ProductPhotoRead {
@@ -55,7 +56,7 @@ export async function checkPhotoOwnership(
 ): Promise<OwnershipCheckResult> {
   const res = await fetch("/api/check-ownership", {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...langHeader() },
+    headers: apiJsonHeaders(),
     body: JSON.stringify({
       queryText: read.query,
       extraQueries: read.extraQueries.filter(Boolean),

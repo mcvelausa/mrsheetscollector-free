@@ -190,21 +190,51 @@ function migratePriceAndCurrencyFields(
   });
 }
 
+export function sanitizeStoredCategories(raw: unknown): CategoryDefinition[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: CategoryDefinition[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const c = item as Partial<CategoryDefinition>;
+    const nombre = typeof c.nombre === "string" ? c.nombre.trim() : "";
+    if (!nombre || !Array.isArray(c.campos)) continue;
+    const campos: CategoryField[] = [];
+    for (const f of c.campos) {
+      if (!f || typeof f !== "object") continue;
+      const key = typeof f.key === "string" ? f.key.trim() : "";
+      if (!key || key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      campos.push({
+        key,
+        label: typeof f.label === "string" && f.label.trim() ? f.label.trim() : key,
+        description: typeof f.description === "string" ? f.description : "",
+        tipo: f.tipo === "number" ? "number" : "text",
+      });
+    }
+    if (campos.length === 0) continue;
+    valid.push({
+      nombre,
+      descripcion: typeof c.descripcion === "string" ? c.descripcion : "",
+      campos,
+    });
+  }
+  return valid;
+}
+
 export function loadSavedCategories(): CategoryDefinition[] {
   try {
     const raw =
       localStorage.getItem(STORAGE_KEY) ||
       localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return DEFAULT_CATEGORIES;
-    const parsed = JSON.parse(raw) as CategoryDefinition[];
-    if (Array.isArray(parsed) && parsed.length > 0) {
+    const sanitized = sanitizeStoredCategories(JSON.parse(raw));
+    if (sanitized.length > 0) {
       if (!localStorage.getItem(PRICE_CURRENCY_MIGRATED_KEY)) {
-        const migrated = migratePriceAndCurrencyFields(parsed);
+        const migrated = migratePriceAndCurrencyFields(sanitized);
         localStorage.setItem(PRICE_CURRENCY_MIGRATED_KEY, "1");
         saveCategoriesToStorage(migrated);
         return migrated;
       }
-      return parsed;
+      return sanitized;
     }
     return DEFAULT_CATEGORIES;
   } catch {

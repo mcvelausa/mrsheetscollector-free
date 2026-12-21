@@ -2,17 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Columns3, ImagePlus, ScanText, Link2, Loader2, Pencil, Plus, Save, Sparkles, Trash2, X } from "lucide-react";
 import {
   appendSheetRow,
+  areDrivePhotosPublic,
   ensureFotosSubfolder,
   savePhotoToRow,
   readSheetRow,
   updateSheetRowCells,
   uploadPhotoToDrive,
 } from "../lib/workspaceApi";
+import { apiJsonHeaders } from "../lib/apiAuth";
 import { OFFLINE_TOKEN, useOnline } from "../lib/offline";
 import { usePendingWritesCount } from "../lib/pendingWrites";
 import { aiFetch, useAiEnabled } from "../lib/aiProvider";
-import { langHeader, t } from "../lib/i18n";
-import { cellUrl, driveFileId, driveImageUrl, imageSrc } from "../lib/driveImage";
+import { t } from "../lib/i18n";
+import { buildImageFormula, cellUrl, driveFileId, driveImageUrl, imageSrc } from "../lib/driveImage";
 import ImageLightbox from "./ImageLightbox";
 import RowNavArrows from "./RowNavArrows";
 import AiSuggestButton from "./AiSuggestButton";
@@ -134,7 +136,12 @@ export default function RowEditorModal({
     }
     const fotos = await ensureFotosSubfolder(token, driveFolderId);
     const uploaded = await uploadPhotoToDrive(token, file, fotos.id);
-    setCell(col, `=IMAGE("${uploaded.directImageUrl}")`);
+    setCell(
+      col,
+      areDrivePhotosPublic()
+        ? buildImageFormula(uploaded.directImageUrl)
+        : uploaded.viewUrl
+    );
   };
 
   const handlePhotoError = (err: unknown) => {
@@ -179,7 +186,7 @@ export default function RowEditorModal({
     try {
       const res = await fetch("/api/fetch-image-url", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...langHeader() },
+        headers: apiJsonHeaders(),
         body: JSON.stringify({ url: sourceUrl }),
       });
       const data = (await res.json()) as {
@@ -218,7 +225,7 @@ export default function RowEditorModal({
     try {
       const res = await fetch("/api/fetch-image-url", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...langHeader() },
+        headers: apiJsonHeaders(),
         // Big enough for the barcode reader to see the bars.
         body: JSON.stringify({ url: id ? driveImageUrl(id, 2000) : link }),
       });

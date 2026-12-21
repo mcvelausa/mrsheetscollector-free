@@ -47,9 +47,14 @@ export type Translate = (es: string, en: string) => string;
 /** The query is empty: nothing to search. */
 export class EmptyQueryError extends Error {}
 
+const MAX_CATALOG_ENTRIES = 10_000;
+const MAX_FIELDS_PER_ITEM = 60;
+const MAX_QUERY_LENGTH = 400;
+const MAX_TOKENS_PER_QUERY = 24;
+
 export function checkOwnership(body: CheckOwnershipInput, L: Translate): CheckOwnershipOutput {
-  const queryText = body.queryText?.trim() || "";
-  const catalog = Array.isArray(body.catalog) ? body.catalog : [];
+  const queryText = String(body?.queryText ?? "").trim().slice(0, MAX_QUERY_LENGTH);
+  const catalog = Array.isArray(body?.catalog) ? body.catalog.slice(0, MAX_CATALOG_ENTRIES) : [];
   if (!queryText) {
     throw new EmptyQueryError(
       L(
@@ -130,7 +135,7 @@ export function checkOwnership(body: CheckOwnershipInput, L: Translate): CheckOw
   const compactCode = (v: string) => String(v ?? "").toUpperCase().replace(/[^0-9A-Z]/g, "");
 
   const extraQueries = (Array.isArray(body.extraQueries) ? body.extraQueries : [])
-    .map((q) => String(q ?? "").trim())
+    .map((q) => String(q ?? "").trim().slice(0, MAX_QUERY_LENGTH))
     .filter(Boolean)
     .slice(0, 5);
   if (catalog.length === 0) {
@@ -155,7 +160,7 @@ export function checkOwnership(body: CheckOwnershipInput, L: Translate): CheckOw
   const headerKey = (h: string) =>
     String(h ?? "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
   const onlyFields = new Set(
-    (Array.isArray(body.searchFields) ? body.searchFields : []).map(headerKey).filter(Boolean)
+    (Array.isArray(body.searchFields) ? body.searchFields.slice(0, 80) : []).map(headerKey).filter(Boolean)
   );
   const isSearched = (label: string) =>
     !OCR_COLUMN.test(label) && (onlyFields.size === 0 || onlyFields.has(headerKey(label)));
@@ -165,21 +170,25 @@ export function checkOwnership(body: CheckOwnershipInput, L: Translate): CheckOw
     searchableCampos: Record<string, string>;
     hasActiveFields: boolean;
   } => {
-    const campos: Record<string, string> = {};
-    if (item.campos && Object.keys(item.campos).length > 0) {
-      for (const [k, v] of Object.entries(item.campos)) {
-        if (!isSearched(k)) continue;
-        if (String(v ?? "").trim()) campos[k.trim()] = String(v).trim();
+    const campos: Record<string, string> = Object.create(null) as Record<string, string>;
+    const isReservedKey = (k: string) =>
+      k === "__proto__" || k === "constructor" || k === "prototype";
+    if (item.campos && typeof item.campos === "object" && Object.keys(item.campos).length > 0) {
+      for (const [k, v] of Object.entries(item.campos).slice(0, MAX_FIELDS_PER_ITEM)) {
+        const trimmedKey = k.trim().slice(0, 120);
+        if (!trimmedKey || isReservedKey(trimmedKey) || !isSearched(trimmedKey)) continue;
+        const cleanVal = String(v ?? "").trim().slice(0, 1500);
+        if (cleanVal) campos[trimmedKey] = cleanVal;
       }
     } else {
-      for (const seg of item.resumen.split(" · ")) {
+      for (const seg of String(item.resumen ?? "").slice(0, 4000).split(" · ").slice(0, MAX_FIELDS_PER_ITEM)) {
         const colonIdx = seg.indexOf(":");
         if (colonIdx > 0) {
-          const label = seg.slice(0, colonIdx).trim();
-          if (!isSearched(label)) continue;
-          campos[label] = seg.slice(colonIdx + 1).trim();
+          const label = seg.slice(0, colonIdx).trim().slice(0, 120);
+          if (!label || isReservedKey(label) || !isSearched(label)) continue;
+          campos[label] = seg.slice(colonIdx + 1).trim().slice(0, 1500);
         } else if (seg.trim() && onlyFields.size === 0) {
-          campos["Campo"] = seg.trim();
+          campos["Campo"] = seg.trim().slice(0, 1500);
         }
       }
     }
@@ -309,7 +318,7 @@ export function checkOwnership(body: CheckOwnershipInput, L: Translate): CheckOw
       const qNorm = normalizeSearchText(variant);
       if (!qNorm) continue;
       const qCompact = qNorm.replace(/\s+/g, "");
-      const rawTokens = qNorm.split(" ").filter(Boolean);
+      const rawTokens = qNorm.split(" ").filter(Boolean).slice(0, MAX_TOKENS_PER_QUERY);
       const meaningful = rawTokens.filter((t) => !SEARCH_STOPWORDS.has(t));
       const tokens = meaningful.length > 0 ? meaningful : rawTokens;
       if (tokens.length === 0) continue;

@@ -40,11 +40,11 @@ import {
 import {
   type AuthUser,
   clearCachedToken,
+  getGoogleProjectId,
   googleSignIn,
   googleSignInDirect,
   initAuth,
   logout,
-  GOOGLE_PROJECT_ID,
 } from "./lib/firebaseAuth";
 import {
   buildCollectionSpreadsheetName,
@@ -73,6 +73,11 @@ import { SheetViewer } from "./components/SheetViewer";
 import { CollectionChecker } from "./components/CollectionChecker";
 import { BeaverMascot } from "./components/BeaverMascot";
 import AdminPage from "./components/AdminPage";
+import { apiJsonHeaders, setApiAuthToken } from "./lib/apiAuth";
+import { safeExternalHref } from "./lib/driveImage";
+import { clearImageIndex } from "./lib/imageSearch";
+import { clearSearchFieldsMetadata } from "./lib/searchFields";
+import { clearSuppliers } from "./lib/suppliers";
 import { connectGoogleAccountGemini, isAiBusy, onAiBusyChange } from "./lib/aiProvider";
 import FolderPickerModal from "./components/FolderPickerModal";
 import PhotoBatchImport from "./components/PhotoBatchImport";
@@ -90,10 +95,10 @@ import {
   useOnline,
 } from "./lib/offline";
 import OfflineBanner from "./components/OfflineBanner";
-import { flushPendingWrites, usePendingWritesCount } from "./lib/pendingWrites";
+import { clearPendingWrites, flushPendingWrites, usePendingWritesCount } from "./lib/pendingWrites";
 import AiSuggestButton from "./components/AiSuggestButton";
 import { DESCRIPTION_HEADER, NAME_HEADER } from "./lib/aiSuggest";
-import { langHeader, t, tj } from "./lib/i18n";
+import { t, tj } from "./lib/i18n";
 import { IMAGE_ACCEPT, isImageFile, toUsableImage } from "./lib/heic";
 
 const UPLOAD_TARGET_KEY = "mrsheets:uploadTarget";
@@ -180,7 +185,7 @@ export default function App() {
 
   // Signed in with Google: if the account can use Gemini, the AI uses it.
   useEffect(() => {
-    void connectGoogleAccountGemini(token && token !== OFFLINE_TOKEN ? token : null, GOOGLE_PROJECT_ID);
+    void connectGoogleAccountGemini(token && token !== OFFLINE_TOKEN ? token : null, getGoogleProjectId());
   }, [token]);
   /** Row to open in the Sheets screen's editor (from "¿Lo tengo?"). */
   const [openRowRequest, setOpenRowRequest] = useState<{
@@ -569,6 +574,7 @@ export default function App() {
     setAuthNotice(null);
     try {
       const result = await googleSignIn();
+      setApiAuthToken(result.accessToken);
       rememberUser(result.user);
       setUser(result.user);
       setToken(result.accessToken);
@@ -589,6 +595,7 @@ export default function App() {
     setAuthNotice(null);
     try {
       const result = await googleSignInDirect();
+      setApiAuthToken(result.accessToken);
       rememberUser(result.user);
       setUser(result.user);
       setToken(result.accessToken);
@@ -605,12 +612,33 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    if (
+      pendingWrites > 0 &&
+      !window.confirm(
+        t("Tienes cambios pendientes sin enviar a Google Sheets. Si cierras sesión ahora se borrarán de este dispositivo. ¿Cerrar sesión igualmente?")
+      )
+    ) {
+      return;
+    }
     await logout();
-    // Signing out removes this account's copy of the Sheets from the device
-    // (products waiting to be saved are kept).
+    setApiAuthToken(null);
+    void connectGoogleAccountGemini(null, "");
     forgetUser();
     setChosenFolder(null);
+    clearSearchFieldsMetadata();
+    clearSuppliers();
+    try {
+      localStorage.removeItem(UPLOAD_TARGET_KEY);
+      localStorage.removeItem("mrsheets:addTarget");
+    } catch {
+      // ignore
+    }
     void idbDeletePrefix(GOOGLE_CACHE_PREFIX);
+    void clearPendingWrites();
+    void clearImageIndex();
+    if (typeof caches !== "undefined") {
+      void caches.delete("mrsheets-photos-v1").catch(() => {});
+    }
     setToken(null);
     setUser(null);
     setInventarioFolder(null);
@@ -756,39 +784,52 @@ export default function App() {
           guessDefaultCollectionForTab(tabTitle, sourceSheetMeta.title);
         const tabGroupKey = `${sourceSheetMeta.spreadsheetId}::${tabTitle}`;
 
-        // Without AI the server maps columns by header name.
+        // Without AI the server maps columns by header name; batch AI calls so large sheets stay under server caps.
         const noAi = !isAiEnabled();
-        const res = await (noAi ? fetch : aiFetch)("/api/categorize-rows", {
-          method: "POST",
-          headers: noAi ? { "Content-Type": "application/json", ...langHeader() } : aiHeaders(),
-          body: JSON.stringify({
-            headers,
-            rows: dataRows,
-            forcedCategory: targetCollectionForTab,
-            categories,
-            noAi,
-          }),
-        });
+        const batchSize = noAi ? 1000 : 150;
+        const aggregatedItems: Array<{
+          rowIndex: number;
+          categoria: string;
+          campos: Record<string, string | number>;
+          imageUrl?: string;
+        }> = [];
+        for (let offset = 0; offset < dataRows.length; offset += batchSize) {
+          const slice = dataRows.slice(offset, offset + batchSize);
+          const res = await (noAi ? fetch : aiFetch)("/api/categorize-rows", {
+            method: "POST",
+            headers: noAi ? apiJsonHeaders() : aiHeaders(),
+            body: JSON.stringify({
+              headers,
+              rows: slice,
+              forcedCategory: targetCollectionForTab,
+              categories,
+              noAi,
+            }),
+          });
 
-        const payload = (await res.json()) as {
-          items?: Array<{
-            rowIndex: number;
-            categoria: string;
-            campos: Record<string, string | number>;
-            imageUrl?: string;
-          }>;
-          skippedCount?: number;
-          error?: string;
-        };
+          const payload = (await res.json()) as {
+            items?: Array<{
+              rowIndex: number;
+              categoria: string;
+              campos: Record<string, string | number>;
+              imageUrl?: string;
+            }>;
+            skippedCount?: number;
+            error?: string;
+          };
 
-        if (!res.ok || !payload.items) {
-          throw new Error(
-            payload.error ||
-              t("Error clasificando las filas de la pestaña «{name}».", { name: tabTitle })
-          );
+          if (!res.ok || !payload.items) {
+            throw new Error(
+              payload.error ||
+                t("Error clasificando las filas de la pestaña «{name}».", { name: tabTitle })
+            );
+          }
+
+          totalSkipped += payload.skippedCount || 0;
+          for (const entry of payload.items) {
+            aggregatedItems.push({ ...entry, rowIndex: entry.rowIndex + offset });
+          }
         }
-
-        totalSkipped += payload.skippedCount || 0;
 
         const resolvedTargetTab =
           (tabTargetNameMap[tabTitle] ?? "").trim() ||
@@ -796,7 +837,7 @@ export default function App() {
             ? defaultImportTab.trim()
             : tabTitle);
 
-        const tabItems: BatchItem[] = payload.items.map((entry, idx) => {
+        const tabItems: BatchItem[] = aggregatedItems.map((entry, idx) => {
           const hasValidImage = Boolean(
             entry.imageUrl && entry.imageUrl.startsWith("https://")
           );
@@ -1136,7 +1177,7 @@ export default function App() {
     try {
       const res = await fetch("/api/fetch-image-url", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...langHeader() },
+        headers: apiJsonHeaders(),
         body: JSON.stringify({ url: cleanUrl }),
       });
 
@@ -2921,9 +2962,9 @@ export default function App() {
                                     <Link2 className="w-3 h-3 text-emerald-600 shrink-0" />
                                     <span>{t("Imagen (URL o archivo)")}</span>
                                   </label>
-                                  {item.imageUrl ? (
+                                  {safeExternalHref(item.imageUrl) ? (
                                     <a
-                                      href={item.imageUrl}
+                                      href={safeExternalHref(item.imageUrl)}
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline whitespace-nowrap py-0.5"

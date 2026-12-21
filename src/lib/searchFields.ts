@@ -24,10 +24,23 @@ function split(text: string): string[] {
 /** The columns your Sheets have (saved when «¿Lo tengo?» loads the catalog). */
 export function getCatalogHeaders(): string[] {
   try {
-    return JSON.parse(read(HEADERS_KEY) || "[]") as string[];
+    const parsed = JSON.parse(read(HEADERS_KEY) || "[]") as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
+      : [];
   } catch {
     return [];
   }
+}
+
+export function clearSearchFieldsMetadata(): void {
+  try {
+    localStorage.removeItem(KEY);
+    localStorage.removeItem(HEADERS_KEY);
+  } catch {
+    // ignore
+  }
+  window.dispatchEvent(new Event(EVENT));
 }
 
 /** Remembers the catalog's columns, to show them in ⚙ Administración. */

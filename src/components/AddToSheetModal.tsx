@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import { AlertCircle, FileSpreadsheet, Loader2, Plus, X } from "lucide-react";
 import type { FolderSpreadsheetFile } from "../types/inventory";
 import {
+  areDrivePhotosPublic,
   displaySheetName,
   ensureFotosSubfolder,
   getSpreadsheetMetadata,
   readSheetRow,
   uploadPhotoToDrive,
 } from "../lib/workspaceApi";
+import { buildImageFormula } from "../lib/driveImage";
 import type { BarcodeFound } from "../lib/ocr";
 import { t } from "../lib/i18n";
 import RowEditorModal from "./RowEditorModal";
@@ -206,7 +208,9 @@ export default function AddToSheetModal({
           new File([draft.photo], `${baseName}.${ext}`, { type: draft.photo.type }),
           fotos.id
         );
-        imageFormula = `=IMAGE("${uploaded.directImageUrl}")`;
+        imageFormula = areDrivePhotosPublic()
+          ? buildImageFormula(uploaded.directImageUrl)
+          : uploaded.viewUrl;
       }
       setEditor({ headers, ...buildRow(headers, draft, imageFormula) });
     } catch (err) {

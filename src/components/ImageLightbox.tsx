@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { ExternalLink, Loader2, X } from "lucide-react";
+import { safeExternalHref } from "../lib/driveImage";
 import { t } from "../lib/i18n";
 import { useHoverZoom } from "../lib/useHoverZoom";
 
@@ -30,7 +31,7 @@ export default function ImageLightbox({ src, href, onClose }: ImageLightboxProps
   }, [onClose]);
 
   const zoom = useHoverZoom(loaded);
-  const link = href || src;
+  const link = safeExternalHref(href || src);
 
   return createPortal(
     <div
@@ -44,7 +45,7 @@ export default function ImageLightbox({ src, href, onClose }: ImageLightboxProps
       className="fixed inset-0 z-[100] bg-stone-950/85 backdrop-blur-sm flex items-center justify-center p-4 sm:p-8"
     >
       <div className="absolute top-3 right-3 flex items-center gap-2">
-        {/^https?:/i.test(link) && (
+        {link && (
           <a
             href={link}
             target="_blank"

@@ -1,5 +1,6 @@
 import { aiFetch } from "./aiProvider";
-import { langHeader, t } from "./i18n";
+import { apiJsonHeaders } from "./apiAuth";
+import { t } from "./i18n";
 import { readTextFromImage, type OcrResult } from "./ocr";
 import { findSupplier, getSuppliers } from "./suppliers";
 
@@ -268,7 +269,7 @@ export async function suggestLocally(target: SuggestTarget, input: SuggestInput)
   const image = await blobToSmallBase64(input.photo);
   const res = await fetch("/api/describe-photo", {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...langHeader() },
+    headers: apiJsonHeaders(),
     body: JSON.stringify({
       imageBase64: image.data,
       // The texts of the row help ("lip oil", "ISBN"...).

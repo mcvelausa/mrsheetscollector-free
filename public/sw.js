@@ -1,6 +1,6 @@
 /* MrSheetsCollector service worker: keeps the app shell available offline.
  * Google data is cached by the app itself (IndexedDB); /api/* is never cached. */
-const CACHE = "mrsheets-shell-v3";
+const CACHE = "mrsheets-shell-v4";
 /** Product photos (Drive) already seen, so they still show with no internet. */
 const PHOTO_CACHE = "mrsheets-photos-v1";
 const MAX_PHOTOS = 1500;
@@ -34,13 +34,21 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
 
+  // Never intercept or cache /api/* routes (including direct address-bar navigations).
+  if (url.origin === self.location.origin && url.pathname.startsWith("/api/")) {
+    return;
+  }
+
   // Page loads: network first, the cached shell when offline.
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put("/", copy));
+          const ctype = (res.headers.get("content-type") || "").toLowerCase();
+          if (res.ok && ctype.includes("text/html")) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put("/", copy));
+          }
           return res;
         })
         .catch(() => caches.match("/"))
@@ -78,19 +86,17 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Fonts and the OCR engine (versioned files): cache first, they never change.
-  if (
-    url.hostname === "fonts.googleapis.com" ||
-    url.hostname === "fonts.gstatic.com" ||
-    (url.hostname === "cdn.jsdelivr.net" && /\/npm\/(tesseract|@tesseract)/.test(url.pathname))
-  ) {
+  // Google Fonts: cache successful responses only.
+  if (url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com") {
     event.respondWith(
       caches.match(req).then(
         (hit) =>
           hit ||
           fetch(req).then((res) => {
-            const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put(req, copy));
+            if (res.ok) {
+              const copy = res.clone();
+              caches.open(CACHE).then((c) => c.put(req, copy));
+            }
             return res;
           })
       )
@@ -99,7 +105,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Own static files (JS, CSS, images): cached copy right away, refreshed in the background.
-  if (url.origin === self.location.origin && !url.pathname.startsWith("/api/")) {
+  if (url.origin === self.location.origin) {
     event.respondWith(
       caches.match(req).then((hit) => {
         const network = fetch(req)

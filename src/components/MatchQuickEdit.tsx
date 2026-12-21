@@ -4,7 +4,7 @@ import { CheckCircle2, ExternalLink, ImagePlus, Loader2, Pencil, X } from "lucid
 import { t } from "../lib/i18n";
 import { pendingPhotoFor, usePendingWritesCount } from "../lib/pendingWrites";
 import { IMAGE_ACCEPT, isImageFile, toUsableImage } from "../lib/heic";
-import { cellUrl, driveFileId, imageSrc } from "../lib/driveImage";
+import { cellUrl, driveFileId, imageSrc, safeExternalHref } from "../lib/driveImage";
 import {
   COLOR_HEADER,
   DESCRIPTION_HEADER,
@@ -317,7 +317,7 @@ export default function MatchQuickEdit({
     };
   };
 
-  const link = photo && /^https?:/i.test(photo) ? photo : "";
+  const link = safeExternalHref(photo);
 
   /** "Subir foto": uploads it to Drive (Fotos) and puts it in the row's photo column. */
   const uploadPhoto = async (picked: File) => {

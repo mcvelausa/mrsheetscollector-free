@@ -5,16 +5,28 @@
  */
 import { t } from "./i18n";
 
-/** File inputs: images plus HEIC, which some browsers don't count as image/*. */
-export const IMAGE_ACCEPT = "image/*,.heic,.heif";
+/** File inputs: safe raster images plus HEIC/HEIF (excludes SVG). */
+export const IMAGE_ACCEPT = "image/jpeg,image/png,image/webp,image/gif,image/avif,.heic,.heif";
+
+const ALLOWED_RASTER_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+]);
 
 export function isHeicFile(file: File): boolean {
   return /^image\/hei[cf](-sequence)?$/i.test(file.type) || /\.hei[cf]$/i.test(file.name);
 }
 
-/** True for anything that can be used as a photo (HEIC included). */
+/** True for safe raster photos and HEIC/HEIF (explicitly rejects SVG/XML). */
 export function isImageFile(file: File): boolean {
-  return file.type.startsWith("image/") || isHeicFile(file);
+  if (/\.svgz?$/i.test(file.name) || /svg/i.test(file.type)) return false;
+  const mime = (file.type || "").toLowerCase().trim();
+  if (ALLOWED_RASTER_TYPES.has(mime) || isHeicFile(file)) return true;
+  return !mime && /\.(jpe?g|png|webp|gif|avif)$/i.test(file.name);
 }
 
 /** The same photo as JPEG when it's HEIC; any other image is returned as is. */

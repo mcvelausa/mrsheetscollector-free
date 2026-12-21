@@ -22,7 +22,7 @@ MrSheetsCollector is a web app for building and maintaining product collections 
 
 2. Copy `.env.example` to `.env` and set the values needed by your deployment. `AI_PROVIDER` selects the default provider (`google`, `claude`, or `gemma`); `AI_PROVIDER_ASK` controls whether the app prompts users to select one. `AI_LOCAL_ONLY=true` sends every AI call to the local model (Gemma on Ollama, or the llama.cpp server in `LOCAL_AI_URL`) and hides the cloud providers. Google and Anthropic keys are only needed for their corresponding providers. Gemma runs through Ollama; configure `OLLAMA_BASE_URL` and `GEMMA_MODEL` if the defaults do not match your local setup. Set `LOCAL_AI_URL` (and optionally `LOCAL_AI_MODEL`) to use an OpenAI-compatible llama.cpp server instead of Ollama. The local provider never searches the web.
 
-3. Copy `firebase-applet-config.example.json` to `firebase-applet-config.json` (ignored by git) and fill it in with the values from Firebase console → Project settings → Your apps (web app), plus the OAuth client ID from Google Cloud → APIs & Services → Credentials. The app does not build without this file. In Firebase Authentication, enable Google sign-in and add the app host to the authorized domains. In Google Cloud, enable the Drive and Sheets APIs and configure the OAuth consent screen and authorized origins for the app URL. The app requests access to Sheets, files it creates, and Drive file metadata.
+3. Set your Google OAuth and (optionally) Firebase web app variables in `.env` (`GOOGLE_OAUTH_CLIENT_ID`, `FIREBASE_PROJECT_ID`, `FIREBASE_APP_ID`, `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`). None of these values are stored in repository files or baked into client builds; the server provides them dynamically at runtime. In Firebase Authentication (when using Firebase sign-in), enable Google sign-in and add the app host to the authorized domains. In Google Cloud, enable the Drive and Sheets APIs, configure the OAuth consent screen and authorized origins for the app URL, and **restrict the browser Firebase `apiKey`** in *APIs & Services → Credentials* to your app's HTTP referrers and to Firebase Auth APIs (*Identity Toolkit API* / *Token Service API*). The app requests access to Sheets, files it creates, and Drive file metadata.
 
 4. Start the development server:
 
@@ -72,7 +72,7 @@ You do not have to move an existing spreadsheet into the folder. Use **Importar 
 
 ## Run with Docker
 
-The web client, server, OCR, barcode reader and local photo-recognition model are built into one image. Configure `firebase-applet-config.json` and `.env` first, then:
+The web client, server, OCR, barcode reader and local photo-recognition model are built into one image. Configure `.env` first, then:
 
 ```sh
 docker compose up --build -d
@@ -106,7 +106,7 @@ Stop the containers with `docker compose down`. The optional Ollama container st
 
 ## Deploy to Render
 
-The repository includes a Render Blueprint in `render.yaml`. In Render, choose **New → Blueprint** and select this repository. The Blueprint builds the Docker image and uses a 4 GB plan because the local photo-recognition model needs substantial memory. Render cannot connect to Ollama or llama.cpp running on your computer, so this configuration uses Gemini; add `GEMINI_API_KEY` as a secret in the Render dashboard. Add the deployed host to Firebase Authentication's authorized domains and configure the Google OAuth origins for that URL. Set the `VITE_PUBLIC_APP_URL` environment variable to the deployed URL so the "Install on iPhone" QR code points to it (it is passed to the Docker build). Because `firebase-applet-config.json` is not committed, add it in Render as a **Secret File** named `firebase-applet-config.json`; Render places it in the build context so the image can be built. The `pro` plan is a paid Render plan.
+The repository includes a Render Blueprint in `render.yaml`. In Render, choose **New → Blueprint** and select this repository. The Blueprint builds the Docker image and uses a 4 GB plan because the local photo-recognition model needs substantial memory. Render cannot connect to Ollama or llama.cpp running on your computer, so this configuration uses Gemini; add `GEMINI_API_KEY` and your `GOOGLE_OAUTH_CLIENT_ID` / `FIREBASE_*` variables in the Render dashboard. Add the deployed host to Firebase Authentication's authorized domains and configure the Google OAuth origins for that URL. Set the `VITE_PUBLIC_APP_URL` environment variable to the deployed URL so the "Install on iPhone" QR code points to it (it is passed to the Docker build). The `pro` plan is a paid Render plan.
 
 ## Install on a phone and use offline
 
@@ -143,7 +143,7 @@ Unit tests use Node.js's built-in test runner and TypeScript execution through `
 
 ## Configuration and data
 
-Do not commit private API keys or OAuth client secrets. Keep deployment credentials in environment-specific secret storage. Collection data is stored in the Google Sheets and Drive account connected by the user; browser-side language/provider preferences and offline data may also use local storage and IndexedDB. The service worker provides the installable app shell. Google Sheets writes, hosted AI requests, and barcode product lookups require a network connection; image text recognition and color detection run locally.
+Do not commit private API keys or OAuth client secrets. Keep deployment credentials in environment-specific secret storage. When deploying publicly with server-side AI keys (`GEMINI_API_KEY` or `ANTHROPIC_API_KEY`), protected `/api/*` routes require a valid Google sign-in token (`API_REQUIRE_AUTH=true`), and you can restrict access to specific accounts via `ALLOWED_EMAILS` (comma-separated). Collection data is stored in the Google Sheets and Drive account connected by the user; uploaded Drive photos allow link viewing by default so Google Sheets `=IMAGE()` thumbnails render, which can be switched off in **Settings** to keep new photos private. Browser-side preferences and offline data use local storage and IndexedDB and are cleared on sign-out.
 
 ## License
 

@@ -45,7 +45,9 @@ import {
 } from "../lib/imageSearch";
 
 const PHOTO_READER_KEY = "mrsheets:photoReader";
-import { langHeader, locale, t } from "../lib/i18n";
+import { apiJsonHeaders } from "../lib/apiAuth";
+import { safeExternalHref } from "../lib/driveImage";
+import { locale, t } from "../lib/i18n";
 import { useOnline } from "../lib/offline";
 import { IMAGE_ACCEPT, isImageFile, toUsableImage } from "../lib/heic";
 
@@ -468,7 +470,7 @@ export const CollectionChecker: React.FC<CollectionCheckerProps> = ({
         try {
           res = await fetch("/api/check-ownership", {
             method: "POST",
-            headers: { "Content-Type": "application/json", ...langHeader() },
+            headers: apiJsonHeaders(),
             body: JSON.stringify(input),
           });
         } catch {
@@ -931,9 +933,10 @@ export const CollectionChecker: React.FC<CollectionCheckerProps> = ({
                       );
                     }
                     if (!entry?.spreadsheetId || !entry.tabTitle) {
-                      return match.fotoUrl ? (
+                      const safeFoto = safeExternalHref(match.fotoUrl);
+                      return safeFoto ? (
                         <a
-                          href={match.fotoUrl}
+                          href={safeFoto}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center justify-center gap-1.5 w-full sm:w-auto min-h-[42px] sm:min-h-[36px] px-3 py-2 sm:py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg whitespace-nowrap shrink-0"

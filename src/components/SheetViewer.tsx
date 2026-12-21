@@ -42,7 +42,13 @@ import { BeaverMascot } from "./BeaverMascot";
 import RowEditorModal from "./RowEditorModal";
 import MatchQuickEdit from "./MatchQuickEdit";
 import { locale, t } from "../lib/i18n";
-import { cellUrl, driveFileId, imageSrc, isImageFormula } from "../lib/driveImage";
+import {
+  cellUrl,
+  driveFileId,
+  imageSrc,
+  isImageFormula,
+  safeExternalHref,
+} from "../lib/driveImage";
 
 /** Lowercase, no accents, so "pokemon" finds "Pokémon". */
 const normalizeText = (str: string): string =>
@@ -580,9 +586,12 @@ export const SheetViewer: React.FC<SheetViewerProps> = ({
                 <a
                   href={(() => {
                     // Straight to the tab being viewed (#gid=…), not the first one.
+                    const safeSheetUrl =
+                      safeExternalHref(sheetMeta.spreadsheetUrl) ||
+                      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetMeta.spreadsheetId)}/edit`;
                     const tab = sheetMeta.sheets.find((sh) => sh.title === selectedTab);
-                    const base = sheetMeta.spreadsheetUrl.split("#")[0];
-                    return tab ? `${base}#gid=${tab.sheetId}` : sheetMeta.spreadsheetUrl;
+                    const base = safeSheetUrl.split("#")[0];
+                    return tab ? `${base}#gid=${tab.sheetId}` : safeSheetUrl;
                   })()}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -722,10 +731,10 @@ export const SheetViewer: React.FC<SheetViewerProps> = ({
                 filteredRows.map(({ row, rowNumber }, rIdx) => {
                   const firstUrlIndex = headers.findIndex((_, idx) => {
                     const v = row[idx] ?? "";
-                    return typeof v === "string" && v.startsWith("https://");
+                    return typeof v === "string" && /^https:\/\//i.test(safeExternalHref(v));
                   });
                   const photoUrl =
-                    firstUrlIndex >= 0 ? String(row[firstUrlIndex]) : "";
+                    firstUrlIndex >= 0 ? safeExternalHref(String(row[firstUrlIndex])) : "";
                   const previewCell = row.find((v) => isImageFormula(String(v ?? "")));
                   const thumbUrl = previewCell
                     ? cellUrl(String(previewCell))
@@ -1033,8 +1042,11 @@ export const SheetViewer: React.FC<SheetViewerProps> = ({
                         {headers.map((_, cIdx) => {
                           if (isInternalColumn(cIdx)) return null;
                           const val = row[cIdx] ?? "";
-                          const isUrl =
-                            typeof val === "string" && val.startsWith("https://");
+                          const safeRowUrl =
+                            typeof val === "string" && val.startsWith("https://")
+                              ? safeExternalHref(val)
+                              : "";
+                          const isUrl = Boolean(safeRowUrl);
                           return (
                             <td
                               key={cIdx}
@@ -1073,7 +1085,7 @@ export const SheetViewer: React.FC<SheetViewerProps> = ({
                                 </button>
                               ) : isUrl ? (
                                 <a
-                                  href={val}
+                                  href={safeRowUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   onClick={(e) => e.stopPropagation()}

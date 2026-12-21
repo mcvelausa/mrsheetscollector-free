@@ -167,7 +167,7 @@ function geminiForAccount(account: GoogleAccount): GoogleGenAI {
   return new GoogleGenAI({
     googleAuthOptions: {
       authClient,
-      scopes: ["https://www.googleapis.com/auth/cloud-platform"],
+      scopes: ["https://www.googleapis.com/auth/generative-language.retriever"],
     } as never,
     httpOptions: {
       headers: account.project ? { "x-goog-user-project": account.project } : {},
@@ -262,6 +262,12 @@ export async function checkGoogleAccountGemini(): Promise<{ ok: boolean; reason?
 
 export function missingKeyMessage(provider: AiProviderId): string {
   const info = PROVIDER_INFO[provider];
+  if (process.env.NODE_ENV === "production") {
+    return L(
+      `El proveedor ${info.label} no está configurado en el servidor.`,
+      `The ${info.label} provider isn't configured on the server.`
+    );
+  }
   return L(
     `${info.envKey} no está configurada en el .env del servidor (proveedor: ${info.label}).`,
     `${info.envKey} isn't set in the server .env (provider: ${info.label}).`
@@ -312,11 +318,16 @@ async function localModelReady(): Promise<boolean> {
 export async function listProviders() {
   const gemmaReady = await localModelReady();
   const ids = isLocalOnly() ? (["gemma"] as AiProviderId[]) : AI_PROVIDER_IDS;
-  return ids.map((id) => ({
-    id,
-    ...PROVIDER_INFO[id],
-    configured: id === "gemma" ? gemmaReady : isProviderConfigured(id),
-  }));
+  return ids.map((id) => {
+    const info = PROVIDER_INFO[id];
+    return {
+      id,
+      label: info.label,
+      supportsImages: info.supportsImages,
+      supportsWebSearch: info.supportsWebSearch,
+      configured: id === "gemma" ? gemmaReady : isProviderConfigured(id),
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -464,10 +475,13 @@ function toClaudeSchema(schema: unknown): unknown {
   if (!schema || typeof schema !== "object") return schema;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(schema)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
     out[key] =
       key === "properties" && value && typeof value === "object"
         ? Object.fromEntries(
-            Object.entries(value).map(([k, v]) => [k, toClaudeSchema(v)])
+            Object.entries(value)
+              .filter(([k]) => k !== "__proto__" && k !== "constructor" && k !== "prototype")
+              .map(([k, v]) => [k, toClaudeSchema(v)])
           )
         : toClaudeSchema(value);
   }
@@ -516,7 +530,7 @@ async function claudeGenerateJson({
 
   const stream = anthropic().beta.messages.stream({
     model: CLAUDE_MODEL,
-    max_tokens: 64000,
+    max_tokens: 8192,
     system,
     messages: [{ role: "user", content }],
     output_config: {
@@ -590,10 +604,15 @@ async function gemmaGenerateJson({
     }
     throw new AiProviderError(
       503,
-      L(
-        `No se pudo conectar con Ollama en ${OLLAMA_BASE_URL}. Arráncalo con "brew services start ollama" (o abre la app de Ollama).`,
-        `Couldn't connect to Ollama at ${OLLAMA_BASE_URL}. Start it with "brew services start ollama" (or open the Ollama app).`
-      )
+      process.env.NODE_ENV === "production"
+        ? L(
+            "No se pudo conectar con el servicio de IA local (Ollama).",
+            "Couldn't connect to the local AI service (Ollama)."
+          )
+        : L(
+            `No se pudo conectar con Ollama en ${OLLAMA_BASE_URL}. Arráncalo con "brew services start ollama" (o abre la app de Ollama).`,
+            `Couldn't connect to Ollama at ${OLLAMA_BASE_URL}. Start it with "brew services start ollama" (or open the Ollama app).`
+          )
     );
   }
 
@@ -650,10 +669,15 @@ async function llamaCppGenerateJson({
   const unreachable = () =>
     new AiProviderError(
       503,
-      L(
-        `No se pudo conectar con la IA local en ${LOCAL_AI_URL}. Abre Open WebUI para que arranque llama.cpp.`,
-        `Couldn't connect to the local AI at ${LOCAL_AI_URL}. Open Open WebUI so llama.cpp starts.`
-      )
+      process.env.NODE_ENV === "production"
+        ? L(
+            "No se pudo conectar con el servicio de IA local.",
+            "Couldn't connect to the local AI service."
+          )
+        : L(
+            `No se pudo conectar con la IA local en ${LOCAL_AI_URL}. Abre Open WebUI para que arranque llama.cpp.`,
+            `Couldn't connect to the local AI at ${LOCAL_AI_URL}. Open Open WebUI so llama.cpp starts.`
+          )
     );
   let model = LOCAL_AI_MODEL;
   if (!model) {
@@ -663,10 +687,15 @@ async function llamaCppGenerateJson({
     if (!model) {
       throw new AiProviderError(
         503,
-        L(
-          `La IA local (${LOCAL_AI_URL}) no tiene ningún modelo. Descarga uno en Open WebUI o pon LOCAL_AI_MODEL en el .env.`,
-          `The local AI (${LOCAL_AI_URL}) has no models. Download one in Open WebUI or set LOCAL_AI_MODEL in .env.`
-        )
+        process.env.NODE_ENV === "production"
+          ? L(
+              "La IA local no tiene ningún modelo cargado.",
+              "The local AI has no models loaded."
+            )
+          : L(
+              `La IA local (${LOCAL_AI_URL}) no tiene ningún modelo. Descarga uno en Open WebUI o pon LOCAL_AI_MODEL en el .env.`,
+              `The local AI (${LOCAL_AI_URL}) has no models. Download one in Open WebUI or set LOCAL_AI_MODEL in .env.`
+            )
       );
     }
   }
@@ -938,16 +967,22 @@ export function formatAiError(
     }
     return {
       status,
-      message: L(
-        `Clave de API inválida o sin permisos para ${info.label}. Revisa ${info.envKey} en el .env.`,
-        `Invalid API key or missing permissions for ${info.label}. Check ${info.envKey} in .env.`
-      ),
+      message:
+        process.env.NODE_ENV === "production"
+          ? L(
+              `Clave de API inválida o sin permisos para ${info.label}.`,
+              `Invalid API key or missing permissions for ${info.label}.`
+            )
+          : L(
+              `Clave de API inválida o sin permisos para ${info.label}. Revisa ${info.envKey} en el .env.`,
+              `Invalid API key or missing permissions for ${info.label}. Check ${info.envKey} in .env.`
+            ),
       logDetail,
     };
   }
   return {
     status: status >= 400 && status < 600 ? status : 500,
-    message: apiMessage || fallbackMsg,
+    message: fallbackMsg,
     logDetail,
   };
 }

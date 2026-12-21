@@ -12,6 +12,8 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import { prepareZXingModule, readBarcodes, type ReadResult } from "zxing-wasm/reader";
 import { barcodesFromText, issnFrom977 } from "../shared/barcodeText";
+import { isLocalOnly } from "./providers";
+import { readBodyWithLimit, ssrfSafeFetch } from "./security";
 
 export interface BarcodeProductInfo {
   title: string;
@@ -52,31 +54,50 @@ try {
 const FORMATS = ["EAN13", "EAN8", "UPCA", "UPCE", "QRCode", "Code128", "Code39", "ITF", "DataMatrix"] as const;
 
 
+const MAX_BARCODE_JSON_BYTES = 256 * 1024;
+
+/**
+ * Whether scanned ISBN/EAN codes may be looked up on external catalog APIs.
+ * Disabled automatically when AI_LOCAL_ONLY=true unless BARCODE_ONLINE_LOOKUP=true.
+ */
+export function shouldLookupBarcodesOnline(): boolean {
+  const explicit = process.env.BARCODE_ONLINE_LOOKUP?.trim().toLowerCase();
+  if (explicit && ["true", "1", "yes", "on"].includes(explicit)) return true;
+  if (explicit && ["false", "0", "no", "off"].includes(explicit)) return false;
+  return !isLocalOnly();
+}
+
 async function getJson<T>(url: string, ms = 5000): Promise<T | null> {
   try {
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(ms),
+    const { response: res } = await ssrfSafeFetch(url, {
+      timeoutMs: ms,
+      maxRedirects: 2,
       headers: { Accept: "application/json", "User-Agent": "MrSheetsCollector/1.0" },
-      redirect: "follow",
     });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const buf = await readBodyWithLimit(res, MAX_BARCODE_JSON_BYTES);
+    return JSON.parse(buf.toString("utf8")) as T;
   } catch {
     return null;
   }
 }
 
 async function lookupIsbn(isbn: string): Promise<BarcodeProductInfo | undefined> {
+  const safeIsbn = encodeURIComponent(isbn);
   const ol = await getJson<{
     title?: string;
     subtitle?: string;
     publishers?: string[];
     publish_date?: string;
     authors?: Array<{ key: string }>;
-  }>(`https://openlibrary.org/isbn/${isbn}.json`);
+  }>(`https://openlibrary.org/isbn/${safeIsbn}.json`);
   if (ol?.title) {
     const authors: string[] = [];
     for (const a of (ol.authors || []).slice(0, 2)) {
+      if (!/^\/authors\/[\w-]+$/.test(a.key || "")) continue;
       const author = await getJson<{ name?: string }>(`https://openlibrary.org${a.key}.json`, 3000);
       if (author?.name) authors.push(author.name);
     }
@@ -100,7 +121,7 @@ async function lookupIsbn(isbn: string): Promise<BarcodeProductInfo | undefined>
         publishedDate?: string;
       };
     }>;
-  }>(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`);
+  }>(`https://www.googleapis.com/books/v1/volumes?q=isbn:${safeIsbn}`);
   const v = gb?.items?.[0]?.volumeInfo;
   if (v?.title) {
     return {
@@ -263,14 +284,16 @@ async function locateBarcodeZones(
  *  3. each zone that looks like bars, cropped and enlarged ×2 and ×3;
  *  4. a grid of overlapping zones, enlarged.
  */
+const SHARP_OPTIONS = { limitInputPixels: 64_000_000 } as const;
+
 async function scanHard(image: Buffer): Promise<ReadResult[]> {
   // Apply the EXIF orientation of phone photos (also decodes WebP/HEIC…).
-  const upright = await sharp(image).rotate().toBuffer();
-  let found = await scan(await pixels(sharp(upright)));
+  const upright = await sharp(image, SHARP_OPTIONS).rotate().toBuffer();
+  let found = await scan(await pixels(sharp(upright, SHARP_OPTIONS)));
   if (found.length) return found;
 
   // Cleaned-up copy, kept as raw grey pixels for the zone crops.
-  const cleanRaw = await sharp(upright)
+  const cleanRaw = await sharp(upright, SHARP_OPTIONS)
     .grayscale()
     .normalize()
     .sharpen({ sigma: 1.2 })
@@ -324,6 +347,7 @@ async function scanHard(image: Buffer): Promise<ReadResult[]> {
 }
 
 async function addProductInfo(results: BarcodeResult[]): Promise<BarcodeResult[]> {
+  if (!shouldLookupBarcodesOnline()) return results;
   // Look the products up in parallel (only the code is sent).
   await Promise.all(
     results.map(async (r) => {

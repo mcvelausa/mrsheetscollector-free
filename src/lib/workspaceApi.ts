@@ -5,9 +5,16 @@ import {
   FolderSpreadsheetFile,
   SheetMetadata,
 } from "../types/inventory";
-import { driveImageUrl, isImageFormula } from "./driveImage";
+import {
+  buildImageFormula,
+  driveImageUrl,
+  isImageFormula,
+  safeExternalHref,
+  sanitizeSheetCell,
+} from "./driveImage";
 import {
   GOOGLE_CACHE_PREFIX,
+  idbDelete,
   idbGet,
   idbSet,
   isOnline,
@@ -102,9 +109,13 @@ function responseFromCache(cached: CachedResponse): Response {
   });
 }
 
+const OFFLINE_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
 async function readFromCache(url: string): Promise<Response> {
-  const cached = await idbGet<CachedResponse>(cacheKey(url));
-  if (!cached) {
+  const key = cacheKey(url);
+  const cached = await idbGet<CachedResponse>(key);
+  if (!cached || !cached.savedAt || Date.now() - cached.savedAt > OFFLINE_CACHE_MAX_AGE_MS) {
+    if (cached) void idbDelete(key);
     throw new OfflineError(
       t("Sin conexión: estos datos de Google Sheets no se habían descargado antes en este equipo.")
     );
@@ -201,6 +212,42 @@ async function writeOrQueue(
   }
 }
 
+/** Escapes a string literal used inside a Google Drive API `q` single-quoted clause. */
+export function escapeDriveQueryLiteral(value: string): string {
+  return String(value ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+/** Ensures a Google Drive file/folder ID or 'root' contains only safe identifier characters. */
+export function sanitizeDriveId(id: string): string {
+  const clean = String(id ?? "").trim();
+  if (!/^[a-zA-Z0-9_-]{1,200}$/.test(clean)) {
+    throw new Error(t("Identificador de Google Drive no válido."));
+  }
+  return clean;
+}
+
+const PUBLIC_PHOTOS_KEY = "mrsheets:publicDrivePhotos";
+
+/**
+ * Whether uploaded photos in Drive get link-sharing ("anyone with the link can view")
+ * so Google Sheets =IMAGE() can render thumbnails inside cells. Users can turn this off
+ * in Settings to keep uploaded photos strictly private to their Google account.
+ */
+export function areDrivePhotosPublic(): boolean {
+  try {
+    return localStorage.getItem(PUBLIC_PHOTOS_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function setDrivePhotosPublic(enabled: boolean): void {
+  try {
+    localStorage.setItem(PUBLIC_PHOTOS_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+}
 /**
  * Puts a photo in a row: uploads it to the Fotos folder in Drive and writes
  * =IMAGE(...) in the column. Without internet it waits on this device and is
@@ -228,7 +275,7 @@ export async function savePhotoToRow(
       photo: { file, folderId: collectorFolderId, col },
     }).then(() => null);
   if (token === OFFLINE_TOKEN || !isOnline()) return later();
-  let uploaded: { directImageUrl: string };
+  let uploaded: { directImageUrl: string; viewUrl: string };
   try {
     const fotos = await ensureFotosSubfolder(token, collectorFolderId);
     uploaded = await uploadPhotoToDrive(token, file, fotos.id);
@@ -236,7 +283,9 @@ export async function savePhotoToRow(
     if (err instanceof OfflineError) return later();
     throw err;
   }
-  const value = `=IMAGE("${uploaded.directImageUrl}")`;
+  const value = areDrivePhotosPublic()
+    ? buildImageFormula(uploaded.directImageUrl)
+    : uploaded.viewUrl;
   await updateSheetRowCells(token, spreadsheetId, tabTitle, rowNumber, { [col]: value });
   return value;
 }
@@ -272,8 +321,9 @@ async function ensureFolder(
   folderName: string,
   parentId?: string
 ): Promise<DriveFolderInfo> {
-  const escaped = folderName.replace(/'/g, "\\'");
-  const parentClause = parentId ? ` and '${parentId}' in parents` : "";
+  const escaped = escapeDriveQueryLiteral(folderName);
+  const safeParent = parentId ? sanitizeDriveId(parentId) : undefined;
+  const parentClause = safeParent ? ` and '${safeParent}' in parents` : "";
   const q = encodeURIComponent(
     `name='${escaped}' and mimeType='application/vnd.google-apps.folder' and trashed=false${parentClause}`
   );
@@ -292,7 +342,9 @@ async function ensureFolder(
       return {
         id: f.id,
         name: f.name,
-        url: f.webViewLink || `https://drive.google.com/drive/folders/${f.id}`,
+        url:
+          safeExternalHref(f.webViewLink) ||
+          `https://drive.google.com/drive/folders/${encodeURIComponent(f.id)}`,
       };
     }
   }
@@ -301,8 +353,8 @@ async function ensureFolder(
     name: folderName,
     mimeType: "application/vnd.google-apps.folder",
   };
-  if (parentId) {
-    body.parents = [parentId];
+  if (safeParent) {
+    body.parents = [safeParent];
   }
 
   const createRes = await workspaceFetch(
@@ -331,8 +383,8 @@ async function ensureFolder(
     id: created.id,
     name: created.name,
     url:
-      created.webViewLink ||
-      `https://drive.google.com/drive/folders/${created.id}`,
+      safeExternalHref(created.webViewLink) ||
+      `https://drive.google.com/drive/folders/${encodeURIComponent(created.id)}`,
   };
 }
 
@@ -345,7 +397,14 @@ export function getChosenFolder(): DriveFolderInfo | null {
   try {
     const raw = localStorage.getItem(CHOSEN_FOLDER_KEY);
     const parsed = raw ? (JSON.parse(raw) as DriveFolderInfo) : null;
-    return parsed?.id ? parsed : null;
+    if (!parsed?.id || !/^[a-zA-Z0-9_-]{1,200}$/.test(parsed.id)) return null;
+    return {
+      id: parsed.id,
+      name: String(parsed.name ?? ""),
+      url:
+        safeExternalHref(parsed.url) ||
+        `https://drive.google.com/drive/folders/${encodeURIComponent(parsed.id)}`,
+    };
   } catch {
     return null;
   }
@@ -384,7 +443,9 @@ export async function ensureMrSheetsCollectorFolder(
           return {
             id: f.id,
             name: f.name,
-            url: f.webViewLink || `https://drive.google.com/drive/folders/${f.id}`,
+            url:
+              safeExternalHref(f.webViewLink) ||
+              `https://drive.google.com/drive/folders/${encodeURIComponent(f.id)}`,
           };
         }
       }
@@ -413,6 +474,7 @@ export async function createDriveFolder(
   name: string,
   parentId: string
 ): Promise<DriveFolderInfo> {
+  const safeParent = sanitizeDriveId(parentId);
   const res = await workspaceFetch(
     "https://www.googleapis.com/drive/v3/files?fields=id,name,webViewLink&supportsAllDrives=true",
     token,
@@ -422,7 +484,7 @@ export async function createDriveFolder(
       body: JSON.stringify({
         name,
         mimeType: "application/vnd.google-apps.folder",
-        parents: [parentId],
+        parents: [safeParent],
       }),
     }
   );
@@ -433,7 +495,9 @@ export async function createDriveFolder(
   return {
     id: f.id,
     name: f.name,
-    url: f.webViewLink || `https://drive.google.com/drive/folders/${f.id}`,
+    url:
+      safeExternalHref(f.webViewLink) ||
+      `https://drive.google.com/drive/folders/${encodeURIComponent(f.id)}`,
   };
 }
 
@@ -446,10 +510,10 @@ export async function listDriveFolders(
   parentId: string,
   search?: string
 ): Promise<DriveFolderInfo[]> {
-  const text = search?.trim().replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-  const where = text
-    ? `name contains '${text}'`
-    : `'${parentId}' in parents`;
+  const trimmedSearch = search?.trim() || "";
+  const where = trimmedSearch
+    ? `name contains '${escapeDriveQueryLiteral(trimmedSearch)}'`
+    : `'${sanitizeDriveId(parentId)}' in parents`;
   const q = encodeURIComponent(
     `${where} and mimeType='application/vnd.google-apps.folder' and trashed=false`
   );
@@ -466,7 +530,9 @@ export async function listDriveFolders(
   return (data.files || []).map((f) => ({
     id: f.id,
     name: f.name,
-    url: f.webViewLink || `https://drive.google.com/drive/folders/${f.id}`,
+    url:
+      safeExternalHref(f.webViewLink) ||
+      `https://drive.google.com/drive/folders/${encodeURIComponent(f.id)}`,
   }));
 }
 
@@ -481,8 +547,9 @@ export async function listSpreadsheetsInFolder(
   token: string,
   folderId: string
 ): Promise<FolderSpreadsheetFile[]> {
+  const safeFolder = sanitizeDriveId(folderId);
   const q = encodeURIComponent(
-    `'${folderId}' in parents and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`
+    `'${safeFolder}' in parents and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`
   );
   const res = await workspaceFetch(
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,webViewLink,modifiedTime)&orderBy=modifiedTime%20desc&pageSize=50`,
@@ -506,7 +573,8 @@ export async function listSpreadsheetsInFolder(
     id: f.id,
     name: f.name,
     webViewLink:
-      f.webViewLink || `https://docs.google.com/spreadsheets/d/${f.id}/edit`,
+      safeExternalHref(f.webViewLink) ||
+      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(f.id)}/edit`,
     modifiedTime: f.modifiedTime,
   }));
 }
@@ -538,7 +606,9 @@ export async function getSpreadsheetMetadata(
   return {
     spreadsheetId: data.spreadsheetId,
     title: data.properties.title,
-    spreadsheetUrl: data.spreadsheetUrl,
+    spreadsheetUrl:
+      safeExternalHref(data.spreadsheetUrl) ||
+      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(data.spreadsheetId)}/edit`,
     sheets: (data.sheets || []).map((s) => ({
       sheetId: s.properties.sheetId,
       title: s.properties.title,
@@ -597,9 +667,10 @@ export async function findOrCreateCategorySpreadsheet(
   categoryName: string
 ): Promise<SheetMetadata> {
   const cleanName = buildCollectionSpreadsheetName(categoryName);
-  const escaped = cleanName.replace(/'/g, "\\'");
+  const escaped = escapeDriveQueryLiteral(cleanName);
+  const safeFolder = sanitizeDriveId(folderId);
   const q = encodeURIComponent(
-    `'${folderId}' in parents and name='${escaped}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`
+    `'${safeFolder}' in parents and name='${escaped}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`
   );
 
   const searchRes = await workspaceFetch(
@@ -624,9 +695,11 @@ export async function uploadPhotoToDrive(
   file: File,
   fotosFolderId: string
 ): Promise<{ fileId: string; viewUrl: string; directImageUrl: string }> {
+  const safeFolder = sanitizeDriveId(fotosFolderId);
+  const safeBaseName = file.name.replace(/[^\p{L}\p{N}._-]+/gu, "_").slice(0, 120) || "foto.jpg";
   const metadata = {
-    name: `${Date.now()}_${file.name}`,
-    parents: [fotosFolderId],
+    name: `${Date.now()}_${safeBaseName}`,
+    parents: [safeFolder],
   };
 
   const form = new FormData();
@@ -654,25 +727,28 @@ export async function uploadPhotoToDrive(
     id: string;
     webViewLink?: string;
   };
+  const safeUploadedId = sanitizeDriveId(uploaded.id);
 
-  await workspaceFetch(
-    `https://www.googleapis.com/drive/v3/files/${uploaded.id}/permissions`,
-    token,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role: "reader", type: "anyone" }),
-    }
-  ).catch(() => {
-    // Non-fatal if organization policy restricts public links
-  });
+  if (areDrivePhotosPublic()) {
+    await workspaceFetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(safeUploadedId)}/permissions`,
+      token,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "reader", type: "anyone" }),
+      }
+    ).catch(() => {
+      // Non-fatal if organization policy restricts public links
+    });
+  }
 
   return {
-    fileId: uploaded.id,
+    fileId: safeUploadedId,
     viewUrl:
-      uploaded.webViewLink ||
-      `https://drive.google.com/file/d/${uploaded.id}/view`,
-    directImageUrl: driveImageUrl(uploaded.id),
+      safeExternalHref(uploaded.webViewLink) ||
+      `https://drive.google.com/file/d/${encodeURIComponent(safeUploadedId)}/view`,
+    directImageUrl: driveImageUrl(safeUploadedId),
   };
 }
 
@@ -875,12 +951,14 @@ export async function ensureCategoryTabAndAppend(
   const valuesToAppend: Array<Array<string | number>> = [];
 
   if (needsHeaders) {
-    valuesToAppend.push([
-      "Fecha Registro",
-      ...categoryDef.campos.map((c) => c.label),
-      "Foto URL",
-      "Vista Previa",
-    ]);
+    valuesToAppend.push(
+      [
+        "Fecha Registro",
+        ...categoryDef.campos.map((c) => c.label),
+        "Foto URL",
+        "Vista Previa",
+      ].map((h) => sanitizeSheetCell(h))
+    );
   }
 
   // A tab that already has its own columns: each value goes under its header.
@@ -889,28 +967,28 @@ export async function ensureCategoryTabAndAppend(
     !headersMatchCategory(existingHeaders, categoryDef);
 
   for (const item of rowsPayload) {
-    const url = item.imageUrl || "";
-    const formulaSource = item.directImageUrl || item.imageUrl || "";
+    const url = safeExternalHref(item.imageUrl) || "";
+    const formulaSource = item.directImageUrl || url || "";
     const previewFormula =
-      useImageFormula && formulaSource.startsWith("https://")
-        ? `=IMAGE("${formulaSource}")`
-        : "";
+      useImageFormula && formulaSource ? buildImageFormula(formulaSource) : "";
     if (usesOwnColumns) {
       valuesToAppend.push(
         rowForHeaders(existingHeaders, categoryDef, item.campos, {
           date: formattedDate,
           url,
           preview: previewFormula,
-        })
+        }).map((cell) => sanitizeSheetCell(cell))
       );
       continue;
     }
     const row: Array<string | number> = [formattedDate];
     for (const field of categoryDef.campos) {
       const val = item.campos[field.key];
-      row.push(val !== undefined && val !== null ? val : "");
+      row.push(
+        val !== undefined && val !== null ? sanitizeSheetCell(val) : ""
+      );
     }
-    row.push(url, previewFormula);
+    row.push(sanitizeSheetCell(url), sanitizeSheetCell(previewFormula));
     valuesToAppend.push(row);
   }
 
@@ -1136,9 +1214,13 @@ export async function updateSheetRowCells(
   rowNumber: number,
   changes: Record<number, string | number>
 ): Promise<void> {
+  const safeChanges: Record<number, string | number> = {};
   const data = Object.entries(changes).map(([col, value]) => {
-    const cell = `${columnLetter(Number(col))}${rowNumber}`;
-    return { range: tabRange(tabTitle, cell), values: [[value]] };
+    const colNum = Number(col);
+    const safeVal = sanitizeSheetCell(value);
+    safeChanges[colNum] = safeVal;
+    const cell = `${columnLetter(colNum)}${rowNumber}`;
+    return { range: tabRange(tabTitle, cell), values: [[safeVal]] };
   });
   if (data.length === 0) return;
   const res = await writeOrQueue(token, {
@@ -1151,7 +1233,7 @@ export async function updateSheetRowCells(
     tabTitle,
     kind: "cells",
     rowNumber,
-    changes,
+    changes: safeChanges,
   });
   if (res && !res.ok) {
     await throwWorkspaceError(res, t("No se pudo guardar la fila {n} en Google Sheets", { n: rowNumber }));
@@ -1165,6 +1247,7 @@ export async function appendSheetRow(
   tabTitle: string,
   values: Array<string | number>
 ): Promise<number | null> {
+  const safeValues = values.map((v) => sanitizeSheetCell(v));
   const res = await writeOrQueue(token, {
     url: `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
@@ -1172,11 +1255,11 @@ export async function appendSheetRow(
       tabRange(tabTitle, "A1")
     )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     method: "POST",
-    body: JSON.stringify({ values: [values] }),
+    body: JSON.stringify({ values: [safeValues] }),
     spreadsheetId,
     tabTitle,
     kind: "append",
-    values,
+    values: safeValues,
   });
   if (!res) return null; // kept for later: its row number isn't known yet
   if (!res.ok) {
@@ -1312,9 +1395,11 @@ export async function loadAllCollectionsCatalog(
           const val = String(row[c] ?? "").trim();
           if (!val) continue;
           if (h === "Foto URL") {
-            if (!fotoUrl) fotoUrl = val;
+            const safe = safeExternalHref(val);
+            if (!fotoUrl && safe) fotoUrl = safe;
           } else if (val.startsWith("https://") && !fotoUrl) {
-            fotoUrl = val;
+            const safe = safeExternalHref(val);
+            if (safe) fotoUrl = safe;
           } else if (h !== "Fecha Registro" && h !== "Vista Previa") {
             pairs.push(`${h}: ${val}`);
             campos[h] = val;

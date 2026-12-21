@@ -18,6 +18,7 @@ import {
   getDefaultCollectorFolder,
   listDriveFolders,
 } from "../lib/workspaceApi";
+import { safeExternalHref } from "../lib/driveImage";
 import { t } from "../lib/i18n";
 
 interface FolderPickerModalProps {
@@ -168,7 +169,10 @@ export default function FolderPickerModal({
             <p className="text-xs text-stone-600">
               {t("Ahora:")}{" "}
               <a
-                href={current.url}
+                href={
+                  safeExternalHref(current.url) ||
+                  `https://drive.google.com/drive/folders/${encodeURIComponent(current.id)}`
+                }
                 target="_blank"
                 rel="noopener noreferrer"
                 className="font-semibold text-emerald-800 hover:underline"

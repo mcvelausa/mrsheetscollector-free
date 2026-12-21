@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { authHeader } from "./apiAuth";
 import { isOnline, OfflineError } from "./offline";
 import { langHeader, t } from "./i18n";
 
@@ -67,6 +68,7 @@ export function aiHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...langHeader(),
+    ...authHeader(),
   };
   const provider = getSelectedAiProvider();
   if (provider === "google-account") {
@@ -134,6 +136,7 @@ async function checkGeminiAccount(): Promise<boolean> {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        ...authHeader(),
         "X-Google-Token": googleAccount.token,
         ...(googleAccount.project ? { "X-Google-Project": googleAccount.project } : {}),
       },
@@ -167,8 +170,18 @@ async function checkGeminiAccount(): Promise<boolean> {
  */
 export async function connectGoogleAccountGemini(token: string | null, project: string): Promise<boolean> {
   googleAccount = token ? { token, project } : null;
+  if (!token) {
+    geminiAccountReason = null;
+    providersRequest = null;
+    try {
+      localStorage.removeItem(GEMINI_ACCOUNT_KEY);
+    } catch {
+      // ignore
+    }
+    window.dispatchEvent(new Event(GEMINI_ACCOUNT_EVENT));
+    return false;
+  }
   window.dispatchEvent(new Event(GEMINI_ACCOUNT_EVENT));
-  if (!token) return false;
   const wasReady = isGeminiAccountReady();
   const ready = await checkGeminiAccount();
   if (ready) {

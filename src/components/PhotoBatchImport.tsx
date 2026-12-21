@@ -14,6 +14,7 @@ import type { CatalogIndexEntry, FolderSpreadsheetFile } from "../types/inventor
 import {
   addSheetTab,
   appendSheetRow,
+  areDrivePhotosPublic,
   displaySheetName,
   ensureFotosSubfolder,
   getSpreadsheetMetadata,
@@ -23,6 +24,7 @@ import {
   updateSheetRowCells,
   uploadPhotoToDrive,
 } from "../lib/workspaceApi";
+import { buildImageFormula, isSafeImageFormula } from "../lib/driveImage";
 import { checkPhotoOwnership, readProductPhoto } from "../lib/photoProduct";
 import { t } from "../lib/i18n";
 import { IMAGE_ACCEPT, isHeicFile, isImageFile, toUsableImage } from "../lib/heic";
@@ -204,7 +206,9 @@ export default function PhotoBatchImport({
         new File([item.file], `${baseName}.${ext}`, { type: item.file.type }),
         target.fotosFolderId
       );
-      imageFormula = `=IMAGE("${uploaded.directImageUrl}")`;
+      imageFormula = areDrivePhotosPublic()
+        ? buildImageFormula(uploaded.directImageUrl)
+        : uploaded.viewUrl;
     }
     const { values, newColumns } = buildRow(
       target.headers,
@@ -238,8 +242,10 @@ export default function PhotoBatchImport({
       // PVP as a real number (shown as xx.xx below).
       if (i === pvpCol && /^\d+\.\d{2}$/.test(values[i] ?? "")) return Number(values[i]);
       const v = values[i] ?? "";
-      // ...and read text starting with = + - @ isn't taken as a formula.
-      const keepAsText = /^0\d{6,}$/.test(v) || (/^[=+\-@]/.test(v) && !v.startsWith("=IMAGE("));
+      // ...and read text starting with = + - @ | isn't taken as a formula.
+      const keepAsText =
+        /^0\d{6,}$/.test(v) ||
+        (/^[\s\uFEFF\u200B-\u200D\u2060]*[=+\-@|＝＋－＠]/.test(v) && !isSafeImageFormula(v));
       return keepAsText ? `'${v}` : v;
     });
     const rowNumber = await appendSheetRow(token, target.spreadsheetId, target.tab, row);

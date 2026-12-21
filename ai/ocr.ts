@@ -45,7 +45,7 @@ export async function readPhotoText(imageBase64: string, mimeType: string): Prom
   const engine = await getEngine();
   const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
   const file = path.join(os.tmpdir(), `mrsheets-ocr-${randomUUID()}.${ext}`);
-  await fs.writeFile(file, Buffer.from(imageBase64, "base64"));
+  await fs.writeFile(file, Buffer.from(imageBase64, "base64"), { mode: 0o600 });
   try {
     const { texts } = await engine.detect(file);
     return texts

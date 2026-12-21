@@ -6,6 +6,7 @@
  * The photo never goes to an AI or an outside service.
  */
 import type { Worker } from "tesseract.js";
+import { apiJsonHeaders } from "./apiAuth";
 import { readBarcodesInBrowser, warmUpBrowserBarcodes } from "./browserBarcodes";
 
 export interface BarcodeFound {
@@ -145,7 +146,7 @@ async function blobToBase64(blob: Blob): Promise<string> {
 async function readOnServer(image: Blob): Promise<OcrResult> {
   const res = await fetch("/api/ocr-photo", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: apiJsonHeaders(),
     body: JSON.stringify({
       imageBase64: await blobToBase64(image),
       mimeType: image.type || "image/jpeg",

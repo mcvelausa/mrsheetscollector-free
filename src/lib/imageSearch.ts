@@ -4,7 +4,8 @@
  * photo is compared with them here: no server model, no internet needed once
  * the catalog photos are prepared. Works on any hosting plan.
  */
-import { idbGet, idbSet, isOnline } from "./offline";
+import { authHeader } from "./apiAuth";
+import { idbDeletePrefix, idbGet, idbSet, isOnline } from "./offline";
 
 export interface ImageIndexProgress {
   indexed: number;
@@ -93,7 +94,10 @@ function photoKey(url: string): string {
 /** A small copy of a catalog photo, through the app's server (Drive has no CORS). */
 async function downloadThumb(url: string, signal: AbortSignal): Promise<Blob | null> {
   try {
-    const res = await fetch(`/api/photo-thumb?url=${encodeURIComponent(url)}`, { signal });
+    const res = await fetch(`/api/photo-thumb?url=${encodeURIComponent(url)}`, {
+      signal,
+      headers: authHeader(),
+    });
     if (!res.ok) return null;
     const blob = await res.blob();
     return blob.type.startsWith("image/") ? blob : null;
@@ -101,6 +105,13 @@ async function downloadThumb(url: string, signal: AbortSignal): Promise<Blob | n
     if ((err as Error).name === "AbortError") throw err;
     return null;
   }
+}
+
+/** Clears cached visual search fingerprints from memory and IndexedDB (e.g. on sign-out). */
+export async function clearImageIndex(): Promise<void> {
+  index = null;
+  failed.clear();
+  await idbDeletePrefix("imgidx:");
 }
 
 /**

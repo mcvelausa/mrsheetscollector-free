@@ -13,6 +13,13 @@ services:
         VITE_PUBLIC_APP_URL: ${VITE_PUBLIC_APP_URL:-}
     image: mrsheetscollector:latest
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777,noexec,nosuid,nodev
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
     env_file:
       - .env
     environment:
@@ -26,12 +33,14 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "3000:3000"
+      - "${DOCKER_BIND_IP:-127.0.0.1}:3000:3000"
 
   ollama:
     profiles: ["ollama"]
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.6.2
     restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
     volumes:
       - ollama-data:/root/.ollama
     healthcheck:

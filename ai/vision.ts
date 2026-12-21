@@ -10,7 +10,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { dominantColorName } from "./color";
 
-const MODELS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "models");
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const MODELS_DIR =
+  path.basename(MODULE_DIR) === "ai"
+    ? path.resolve(MODULE_DIR, "..", "models")
+    : path.resolve(MODULE_DIR, "models");
 /** Memory limit of this container (cgroup), or null when there's none. */
 function memoryLimitBytes(): number | null {
   for (const file of ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]) {
@@ -33,7 +37,11 @@ function memoryLimitBytes(): number | null {
  */
 function pickModel(): string {
   const chosen = process.env.VISION_MODEL?.trim();
-  if (chosen) return /^(off|none|no|false|0)$/i.test(chosen) ? "" : chosen;
+  if (chosen) {
+    if (/^(off|none|no|false|0)$/i.test(chosen)) return "";
+    if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(chosen) || chosen.includes("..")) return "";
+    return chosen;
+  }
   const limit = memoryLimitBytes();
   const GB = 1024 ** 3;
   if (limit === null || limit >= 3 * GB) return "Xenova/clip-vit-large-patch14";
@@ -140,14 +148,19 @@ function getClassifier() {
       const tf = await import("@huggingface/transformers");
       tf.env.cacheDir = MODELS_DIR;
       tf.env.localModelPath = MODELS_DIR;
-      // The model is on disk (npm run models / Docker image): never goes to the
-      // internet. If it's missing (e.g. a server built without it), it's
-      // downloaded once into models/ and used from there afterwards.
+      // In production the model must already exist on disk (never download remote weights at runtime).
       const onDisk = fs.existsSync(path.join(MODELS_DIR, MODEL_ID, "onnx"));
-      tf.env.allowRemoteModels = !onDisk;
+      const isProd = process.env.NODE_ENV === "production";
+      if (!onDisk && isProd) {
+        throw new Error(`photo model ${MODEL_ID} missing from models/ in production`);
+      }
+      tf.env.allowRemoteModels = !onDisk && !isProd;
       if (!onDisk) console.log(`[vision] ${MODEL_ID} not in models/: downloading it once…`);
+      const rawRev = process.env.VISION_MODEL_REVISION?.trim();
+      const revision = rawRev && /^[a-f0-9]{7,40}$/i.test(rawRev) ? rawRev : undefined;
       const classify = (await tf.pipeline("zero-shot-image-classification", MODEL_ID, {
         dtype: "q8",
+        ...(revision ? { revision } : {}),
       })) as unknown as Classifier;
       return { classify, RawImage: tf.RawImage as unknown as { fromBlob: (b: Blob) => Promise<unknown> } };
     })().catch((err) => {
