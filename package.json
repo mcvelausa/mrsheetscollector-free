@@ -14,7 +14,10 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js server.mjs",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "npm run test:unit && npm run test:react",
+    "test:unit": "node --import tsx --test tests/*.test.ts",
+    "test:react": "vitest run",
+    "test:react:watch": "vitest",
     "models": "node scripts/download-models.mjs"
   },
   "dependencies": {
@@ -41,6 +44,9 @@
     "@tailwindcss/vite": "^4.3.3",
     "@tesseract.js-data/eng": "^1.0.0",
     "@tesseract.js-data/spa": "^1.0.0",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/qrcode": "^1.5.6",
@@ -49,10 +55,12 @@
     "@vitejs/plugin-react": "^6.1.1",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.28.0",
+    "jsdom": "^31.3.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "onnxruntime-node": "$onnxruntime-node"
