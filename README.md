@@ -115,13 +115,17 @@ On iPhone, open the deployed app in Safari, tap **Share**, then **Add to Home Sc
 ## Common commands
 
 ```sh
-npm run dev      # Start the app in development mode
-npm run build    # Build the client for production (required before npm start)
-npm start        # Start the production server
-npm run preview  # Preview the Vite production build
-npm run lint     # Run TypeScript checks
-npm test         # Run unit tests
-npm run models   # Download the optional local image classifier
+npm run dev              # Start the app in development mode
+npm run build            # Build the client for production (required before npm start)
+npm run build:server     # Bundle the Express server into server.mjs
+npm start                # Start the production server
+npm run preview          # Preview the Vite production build
+npm run lint             # Run TypeScript checks
+npm test                 # Run all unit and React component tests
+npm run test:unit        # Run Node.js unit and security tests only
+npm run test:react       # Run React component tests once (Vitest + Testing Library)
+npm run test:react:watch # Run React component tests in interactive watch mode
+npm run models           # Download the optional local image classifier
 ```
 
 ## Project layout
@@ -135,11 +139,18 @@ npm run models   # Download the optional local image classifier
 - `server.ts` — Express API and Vite development server
 - `public/` — PWA manifest, service worker, and app icons
 - `Dockerfile`, `compose.yaml`, `render.yaml` — container build and deployment configuration
-- `tests/` — unit tests
+- `vitest.config.ts` — Vitest + `jsdom` configuration for React component tests
+- `tests/*.test.ts` — Node.js unit and security tests
+- `tests/react/` — React Testing Library component test suites and `jsdom` setup
 
 ## Testing
 
-Unit tests use Node.js's built-in test runner and TypeScript execution through `tsx`. They cover image color detection, text/barcode-based object identification, printed barcode parsing and check digits, localization completeness and placeholders, server message language selection, and AI provider configuration, local-only routing, and error mapping. Image tests generate small pictures in memory and exercise deterministic paths without loading the optional image model. The suite does not require Google credentials or external AI services. Run them with `npm test`.
+The test suite is split into two layers that run offline without Google credentials, external AI services, or the optional image model:
+
+- **Unit and security tests (`npm run test:unit`):** executed with Node.js's built-in test runner through `tsx` (`tests/*.test.ts`). They cover image color detection, text/barcode-based object identification, printed barcode parsing and check digits, Google Drive/Sheets URL and row helpers, offline state helpers, localization completeness and interpolation placeholders, server message language isolation, AI provider routing/error mapping, and security controls (OAuth audience/scope checks, SSRF/private-IP filtering, spreadsheet formula-injection sanitization, streaming body limits, and prototype-pollution guards).
+- **React component tests (`npm run test:react` or `npm run test:react:watch`):** executed with Vitest, `jsdom`, React Testing Library, and `@testing-library/jest-dom` (`tests/react/*.test.tsx`). They cover Google sign-in states and i18n rendering (`SignedOutScreen`), offline/sync status banners (`OfflineBanner`), Drive/Sheets sync and picker modals (`ConfirmSyncModal`, `FolderPickerModal`, `AddToSheetModal`), AI provider selection and field suggestions (`AiProviderSelect`, `AiProviderPicker`, `AiSuggestButton`), keyboard/row navigation and image lightbox (`RowNavArrows`, `ImageLightbox`), quick cell editing and dirty-state guards (`MatchQuickEdit`), and search-term highlighting (`highlight`).
+
+Run both suites together with `npm test`.
 
 ## Configuration and data
 
