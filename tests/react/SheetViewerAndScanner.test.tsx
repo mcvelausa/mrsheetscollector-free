@@ -110,8 +110,25 @@ describe("SheetViewer", () => {
       expect(readSheetTabRowsForDisplay).toHaveBeenCalledWith("token", "sheet-1", "Venta");
     });
 
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Columna para filtrar" }),
+      "0"
+    );
+    const filter = screen.getByPlaceholderText("Buscar en Nombre");
+    await user.type(filter, "sin resultados");
+    expect(await screen.findAllByText("No hay productos que coincidan con los filtros.")).not.toHaveLength(0);
+    await user.clear(filter);
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Columna para filtrar" }),
+      ""
+    );
+
+    await user.selectOptions(screen.getByRole("combobox", { name: "Ordenar por" }), "2:desc");
     const headers = await screen.findAllByRole("button", { name: /Ordenar/i });
     await user.click(headers[0]);
+
+    await user.click(screen.getAllByText("Batman")[0]);
+    expect(screen.getByRole("dialog", { name: "Editor de fila" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Nueva fila" }));
     expect(screen.getByRole("dialog", { name: "Editor de fila" })).toBeInTheDocument();

@@ -80,7 +80,12 @@ vi.mock("../../src/components/SheetViewer", () => ({
 }));
 
 vi.mock("../../src/components/AdminPage", () => ({
-  default: () => <div>Administración</div>,
+  default: ({ onUpload }: { onUpload: () => void }) => (
+    <div>
+      <div>Administración</div>
+      <button onClick={onUpload}>Ir a importar</button>
+    </div>
+  ),
 }));
 
 vi.mock("../../src/components/PhotoBatchImport", () => ({
@@ -128,6 +133,14 @@ describe("App boot", () => {
 
     await user.click(screen.getByRole("button", { name: /Administración/i }));
     expect(await screen.findByText("Administración")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Ir a importar" }));
+    expect(await screen.findByText("Importación por lote")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Google Sheet/ }));
+    expect(
+      await screen.findByText("Importar desde un Google Sheet a tu colección")
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Sheets|Carpeta Sheets/i }));
     expect(await screen.findByText("Hojas")).toBeInTheDocument();
