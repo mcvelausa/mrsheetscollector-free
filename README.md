@@ -152,6 +152,8 @@ The test suite is split into two layers that run offline without Google credenti
 
 Run both suites together with `npm test`.
 
+Generate LCOV coverage reports for SonarCloud with `npm run test:coverage`. Reports are written to `coverage/unit/lcov.info` and `coverage/react/lcov.info`; generated coverage directories are ignored by Git.
+
 ## Configuration and data
 
 Do not commit private API keys or OAuth client secrets. Keep deployment credentials in environment-specific secret storage. When deploying publicly with server-side AI keys (`GEMINI_API_KEY` or `ANTHROPIC_API_KEY`), protected `/api/*` routes require a valid Google sign-in token (`API_REQUIRE_AUTH=true`), and you can restrict access to specific accounts via `ALLOWED_EMAILS` (comma-separated). Collection data is stored in the Google Sheets and Drive account connected by the user; uploaded Drive photos allow link viewing by default so Google Sheets `=IMAGE()` thumbnails render, which can be switched off in **Settings** to keep new photos private. Browser-side preferences and offline data use local storage and IndexedDB and are cleared on sign-out.

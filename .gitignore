@@ -3,6 +3,7 @@ node_modules/
 dist/
 server.js
 server.mjs
+coverage/
 
 # Downloaded / generated assets (npm run models, scripts/copy-ocr-assets.mjs)
 models/

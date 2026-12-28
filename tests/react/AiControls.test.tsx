@@ -44,6 +44,10 @@ import AiProviderPicker from "../../src/components/AiProviderPicker";
 import AiProviderSelect from "../../src/components/AiProviderSelect";
 import AiSuggestButton from "../../src/components/AiSuggestButton";
 import {
+  isAiEnabled,
+  isAiAutoOff,
+  providerNeedsInternet,
+  providerUnavailableReason,
   getSelectedAiProvider,
   setAiEnabled,
 } from "../../src/lib/aiProvider";
@@ -59,6 +63,29 @@ describe("AI controls", () => {
         json: async () => mockProvidersInfo,
       })
     );
+  });
+
+  it("computes AI provider availability and offline requirements", () => {
+    setAiEnabled(false);
+    expect(isAiEnabled()).toBe(false);
+
+    setAiEnabled(false, true);
+    expect(isAiEnabled()).toBe(false);
+    expect(isAiAutoOff()).toBe(true);
+
+    setAiEnabled(true);
+    expect(isAiAutoOff()).toBe(false);
+    expect(providerNeedsInternet("gemma")).toBe(false);
+    expect(providerNeedsInternet("google")).toBe(true);
+    expect(providerNeedsInternet("google-account")).toBe(true);
+
+    expect(providerUnavailableReason({
+      id: "gemma",
+      label: "Gemma",
+      configured: false,
+      supportsImages: true,
+      supportsWebSearch: false,
+    })).toMatch(/no está en marcha|ningún modelo/i);
   });
 
   describe("AiProviderSelect", () => {

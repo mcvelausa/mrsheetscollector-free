@@ -8,6 +8,18 @@ beforeEach(() => {
   sessionStorage.clear();
   setLang("es");
 
+  if (!globalThis.ResizeObserver) {
+    class ResizeObserverMock {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      value: ResizeObserverMock,
+    });
+  }
+
   if (!URL.createObjectURL) {
     Object.defineProperty(URL, "createObjectURL", {
       writable: true,

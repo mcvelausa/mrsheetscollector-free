@@ -16,8 +16,11 @@
     "lint": "tsc --noEmit",
     "test": "npm run test:unit && npm run test:react",
     "test:unit": "node --import tsx --test tests/*.test.ts",
+    "test:unit:coverage": "c8 --reporter=text --reporter=lcov --report-dir=coverage/unit --include=\"ai/**/*.ts\" --include=\"shared/**/*.ts\" --include=\"src/lib/**/*.ts\" --include=\"server.ts\" node --import tsx --test tests/*.test.ts",
     "test:react": "vitest run",
+    "test:react:coverage": "vitest run --coverage",
     "test:react:watch": "vitest",
+    "test:coverage": "npm run test:unit:coverage && npm run test:react:coverage",
     "models": "node scripts/download-models.mjs"
   },
   "dependencies": {
@@ -53,7 +56,9 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "autoprefixer": "^10.4.21",
+    "c8": "^12.0.0",
     "esbuild": "^0.28.0",
     "jsdom": "^31.3.0",
     "tailwindcss": "^4.3.3",
