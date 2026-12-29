@@ -14,13 +14,20 @@ export default defineConfig({
     globals: true,
     environment: "jsdom",
     setupFiles: ["./tests/react/setup.ts"],
-    include: ["tests/react/**/*.test.{ts,tsx}"],
+    include: ["tests/react/**/*.test.{ts,tsx}", "tests/unit/ownershipDeep.test.ts"],
     coverage: {
       provider: "v8",
       reporter: ["text", "lcov"],
       reportsDirectory: "./coverage/react",
       include: ["src/**/*.{ts,tsx}", "shared/**/*.ts"],
-      exclude: ["src/**/*.d.ts", "src/main.tsx"],
+      exclude: ["src/**/*.d.ts", "src/types/**/*.ts", "src/main.tsx"],
+      thresholds: {
+        statements: 80,
+        branches: 80,
+        functions: 80,
+        lines: 80,
+        perFile: true,
+      },
     },
   },
 });
