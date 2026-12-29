@@ -34,7 +34,7 @@
     "firebase": "^13.5.1",
     "google-auth-library": "^10.9.1",
     "heic-to": "^1.6.7",
-    "lucide-react": "^0.546.0",
+    "lucide-react": "^1.96.0",
     "onnxruntime-node": "1.30.0",
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
