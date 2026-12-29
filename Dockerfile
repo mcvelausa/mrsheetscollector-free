@@ -1,4 +1,4 @@
-FROM node:22.14-bookworm-slim AS build
+FROM node:26.15-bookworm-slim AS build
 
 WORKDIR /app
 
@@ -16,7 +16,7 @@ RUN [ -d models/Xenova ] || npm run models
 # Strip dev-only compilers and bundlers (vite, esbuild, typescript, tsx) before runtime copy.
 RUN npm prune --omit=dev
 
-FROM node:22.14-bookworm-slim AS runtime
+FROM node:26.15-bookworm-slim AS runtime
 
 ENV NODE_ENV=production \
     PORT=3000
