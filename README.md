@@ -152,7 +152,7 @@ The test suite is split into two layers that run offline without Google credenti
 
 Run both suites together with `npm test`.
 
-Generate LCOV coverage reports for a local SonarQube with `npm run test:coverage`. Reports are written to `coverage/unit/lcov.info` and `coverage/react/lcov.info`; generated coverage directories are ignored by Git.
+Generate LCOV coverage reports with `npm run test:coverage`, or run `SONAR_TOKEN=... npm run sonar` to also analyze them in a local SonarQube (`http://localhost:9000` unless `SONAR_HOST_URL` is set). Reports are written to `coverage/unit/lcov.info` and `coverage/react/lcov.info`; generated coverage directories are ignored by Git.
 
 ## Configuration and data
 

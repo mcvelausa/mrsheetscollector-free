@@ -26,3 +26,4 @@ CLAUDE.local.md
 *.log
 .vscode/
 .idea/
+.scannerwork/

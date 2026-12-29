@@ -121,6 +121,15 @@ function closeServer(server: Server): Promise<void> {
   });
 }
 
+/** Resolves once a request of the burst gets 429; a fixed delay is flaky on slow CI runners. */
+async function waitForOverflow(burst: Promise<Response>[]): Promise<void> {
+  await Promise.any(
+    burst.map(async (pending) => {
+      if ((await pending).status !== 429) throw new Error("not rejected");
+    })
+  );
+}
+
 async function closeAllActiveServers(): Promise<void> {
   while (activeServers.length > 0) {
     const srv = activeServers.pop()!;
@@ -1566,12 +1575,7 @@ describe("5. GET /api/photo-thumb, POST /api/ocr-photo, POST /api/describe-photo
         `/api/photo-thumb?url=${encodeURIComponent(`https://cdn.example.com/p${i}.png`)}`
       )
     );
-    // Hold the gate until the overflow is rejected; a fixed delay is flaky on slow CI runners.
-    await Promise.any(
-      burst.map(async (pending) => {
-        if ((await pending).status !== 429) throw new Error("not rejected");
-      })
-    );
+    await waitForOverflow(burst);
     releaseGate();
     const burstResponses = await Promise.all(burst);
     expect(burstResponses.some((r) => r.status === 429)).toBe(true);
@@ -1659,7 +1663,7 @@ describe("5. GET /api/photo-thumb, POST /api/ocr-photo, POST /api/describe-photo
     const visionBurst = Array.from({ length: 12 }, () =>
       postJson(srv, "/api/describe-photo", { imageBase64: tinyPngBase64 })
     );
-    await new Promise((r) => setTimeout(r, 25));
+    await waitForOverflow(visionBurst);
     releaseVision();
     const visionResponses = await Promise.all(visionBurst);
     expect(visionResponses.some((r) => r.status === 429)).toBe(true);

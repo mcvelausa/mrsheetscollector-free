@@ -1,0 +1,55 @@
+name: SonarQube & Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  sonar:
+    name: Test Coverage & Sonar Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & build
+        run: npm run lint && npm run build
+
+      - name: Run unit + React tests with LCOV coverage
+        run: npm run test:coverage
+
+      - name: Upload LCOV coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lcov-coverage
+          path: |
+            coverage/unit/lcov.info
+            coverage/react/lcov.info
+
+      # Optional: without SONAR_TOKEN the analysis is skipped and the job still passes.
+      - name: Run SonarQube / SonarCloud analysis
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "SONAR_TOKEN is not configured; skipping Sonar analysis."
+            exit 0
+          fi
+          npx --yes @sonar/scan@5.1.0

@@ -21,6 +21,7 @@
     "test:react:coverage": "vitest run --coverage",
     "test:react:watch": "vitest",
     "test:coverage": "npm run test:unit:coverage && npm run test:react:coverage",
+    "sonar": "npm run test:coverage && SONAR_HOST_URL=${SONAR_HOST_URL:-http://localhost:9000} npx --yes @sonar/scan@5.1.0",
     "models": "node scripts/download-models.mjs"
   },
   "dependencies": {
@@ -68,6 +69,7 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "onnxruntime-node": "$onnxruntime-node"
+    "onnxruntime-node": "$onnxruntime-node",
+    "sharp": "$sharp"
   }
 }
