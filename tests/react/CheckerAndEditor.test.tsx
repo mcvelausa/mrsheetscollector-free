@@ -76,8 +76,10 @@ import {
   loadAllCollectionsCatalog,
   readSheetRow,
   updateSheetRowCells,
+  WorkspaceAuthError,
 } from "../../src/lib/workspaceApi";
 import { readTextFromImage } from "../../src/lib/ocr";
+import { searchByImage } from "../../src/lib/imageSearch";
 
 describe("CollectionChecker", () => {
   it("renders search controls and validates an empty check", async () => {
@@ -279,6 +281,94 @@ describe("CollectionChecker", () => {
     expect(readTextFromImage).toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Añadir a un Sheet" })).toBeInTheDocument();
   });
+
+  it("uses photo similarity to merge duplicate and new catalog matches", async () => {
+    const user = userEvent.setup();
+    vi.mocked(loadAllCollectionsCatalog).mockResolvedValueOnce([
+      {
+        id: "zelda-1",
+        coleccion: "Videojuegos",
+        fila: 4,
+        resumen: "Nombre: Zelda",
+        campos: { Nombre: "Zelda" },
+        fotoUrl: "https://example.com/zelda.jpg",
+      },
+      {
+        id: "zelda-2",
+        coleccion: "Videojuegos",
+        fila: 8,
+        resumen: "Nombre: Zelda II",
+        campos: { Nombre: "Zelda II" },
+        fotoUrl: "https://example.com/zelda-2.jpg",
+      },
+    ]);
+    vi.mocked(searchByImage).mockResolvedValueOnce({
+      indexed: 2,
+      total: 2,
+      matches: [
+        { url: "https://example.com/zelda.jpg", score: 0.7 },
+        { url: "https://example.com/zelda-2.jpg", score: 0.9 },
+      ],
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "not_owned",
+        detectedName: "Unrecognized",
+        detectedDetails: "",
+        explanation: "Sin coincidencia textual.",
+        matches: [
+          {
+            id: "zelda-1",
+            coleccion: "Videojuegos",
+            fila: 4,
+            confianza: "media",
+            motivo: "Coincidencia parcial",
+            resumen: "Nombre: Zelda",
+          },
+        ],
+      }),
+    }));
+
+    render(
+      <CollectionChecker
+        token="token"
+        folderFiles={[{ id: "sheet-1", name: "Videojuegos", webViewLink: "" }]}
+        refreshSignal={0}
+        onAuthExpired={vi.fn()}
+      />
+    );
+    await user.upload(
+      document.querySelector<HTMLInputElement>('input[type="file"]')!,
+      new File([new Uint8Array([1, 2, 3])], "zelda.png", { type: "image/png" })
+    );
+
+    expect(await screen.findByText("Sí, ya lo tienes registrado")).toBeInTheDocument();
+    expect(screen.getByText(/Foto muy parecida \(70 %\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Foto muy parecida \(90 %\)/)).toBeInTheDocument();
+    expect(searchByImage).toHaveBeenCalledWith(
+      expect.any(File),
+      ["https://example.com/zelda.jpg", "https://example.com/zelda-2.jpg"]
+    );
+  });
+
+  it("signals expired catalog authentication and displays other catalog errors", async () => {
+    const onAuthExpired = vi.fn();
+    vi.mocked(loadAllCollectionsCatalog).mockRejectedValueOnce(new WorkspaceAuthError("expired"));
+    const props = {
+      token: "token",
+      folderFiles: [{ id: "sheet-1", name: "Videojuegos", webViewLink: "" }],
+      refreshSignal: 0,
+      onAuthExpired,
+    };
+    const { rerender } = render(<CollectionChecker {...props} />);
+    await waitFor(() => expect(onAuthExpired).toHaveBeenCalledOnce());
+
+    vi.mocked(loadAllCollectionsCatalog).mockRejectedValueOnce(new Error("Drive is unavailable"));
+    rerender(<CollectionChecker {...props} refreshSignal={1} />);
+    expect(await screen.findByText("Drive is unavailable")).toBeInTheDocument();
+  });
 });
 
 describe("RowEditorModal", () => {
@@ -353,5 +443,108 @@ describe("RowEditorModal", () => {
       );
     });
     expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates a PVP amount as a number and appends valid new columns", async () => {
+    const user = userEvent.setup();
+    vi.mocked(updateSheetRowCells).mockClear();
+    vi.mocked(appendSheetRow).mockClear();
+    render(
+      <RowEditorModal
+        token="token"
+        spreadsheetId="sheet-1"
+        tabTitle="Cómics"
+        headers={["Nombre", "PVP", "Fecha alta"]}
+        rowNumber={null}
+        displayedRow={[]}
+        initialValues={["Batman", "12.50", ""]}
+        initialNewColumns={[{ name: "Color", value: "Negro" }]}
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+        onAuthExpired={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByDisplayValue(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Añadir fila al Sheet" }));
+    await waitFor(() => {
+      expect(updateSheetRowCells).toHaveBeenCalledWith(
+        "token",
+        "sheet-1",
+        "Cómics",
+        1,
+        { 3: "Color" }
+      );
+      expect(appendSheetRow).toHaveBeenCalledWith(
+        "token",
+        "sheet-1",
+        "Cómics",
+        ["Batman", 12.5, expect.stringMatching(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/), "Negro"]
+      );
+    });
+  });
+
+  it("rejects duplicate new columns before writing and reports a save error", async () => {
+    const user = userEvent.setup();
+    vi.mocked(appendSheetRow).mockClear();
+    render(
+      <RowEditorModal
+        token="token"
+        spreadsheetId="sheet-1"
+        tabTitle="Cómics"
+        headers={["Nombre"]}
+        rowNumber={null}
+        displayedRow={[]}
+        initialValues={["Batman"]}
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+        onAuthExpired={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole("button", { name: "Añadir columna" }));
+    const names = screen.getAllByRole("textbox", { name: "Nombre de la nueva columna" });
+    await user.type(names[0], "color");
+    await user.click(screen.getByRole("button", { name: "Añadir columna" }));
+    const updatedNames = screen.getAllByRole("textbox", { name: "Nombre de la nueva columna" });
+    await user.type(updatedNames[1], " Color ");
+    await user.click(screen.getByRole("button", { name: "Añadir fila al Sheet" }));
+    expect(await screen.findByText(/Ya existe una columna llamada/)).toBeInTheDocument();
+    expect(appendSheetRow).not.toHaveBeenCalled();
+
+    await user.click(screen.getAllByRole("button", { name: "Quitar columna" })[1]);
+    vi.mocked(appendSheetRow).mockRejectedValueOnce(new Error("Storage quota reached"));
+    await user.click(screen.getByRole("button", { name: "Añadir fila al Sheet" }));
+    expect(await screen.findByText("Storage quota reached")).toBeInTheDocument();
+  });
+
+  it("asks before navigating away from unsaved changes and honors cancellation", async () => {
+    const user = userEvent.setup();
+    const onNext = vi.fn();
+    vi.mocked(readSheetRow).mockResolvedValueOnce(["Batman", "2"]);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(
+      <RowEditorModal
+        token="token"
+        spreadsheetId="sheet-1"
+        tabTitle="Cómics"
+        headers={["Nombre", "Stock"]}
+        rowNumber={5}
+        displayedRow={["Batman", "2"]}
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+        onAuthExpired={vi.fn()}
+        onNext={onNext}
+      />
+    );
+
+    const stock = await screen.findByRole("textbox", { name: "Stock" });
+    await user.clear(stock);
+    await user.type(stock, "4");
+    await user.click(screen.getByRole("button", { name: "Fila siguiente" }));
+    expect(onNext).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Fila siguiente" }));
+    expect(onNext).toHaveBeenCalledOnce();
+    confirm.mockRestore();
   });
 });

@@ -606,7 +606,7 @@ async function fetchWikipediaImage(query: string): Promise<{
   }
 }
 
-async function startServer() {
+export async function createApp(options?: { skipVite?: boolean }) {
   const app = express();
   app.disable("x-powered-by");
   const explicitTrustProxy = process.env.TRUST_PROXY_HOPS?.trim();
@@ -1719,12 +1719,14 @@ Reglas:
   });
 
   if (process.env.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: "spa",
-    });
-    app.use(vite.middlewares);
+    if (!options?.skipVite) {
+      const { createServer: createViteServer } = await import("vite");
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: "spa",
+      });
+      app.use(vite.middlewares);
+    }
   } else {
     const distDir = path.resolve(__dirname, "dist");
     app.use(
@@ -1771,6 +1773,11 @@ Reglas:
     });
   });
 
+  return { app, allowLan };
+}
+
+export async function startServer() {
+  const { app, allowLan } = await createApp();
   const port = Number(process.env.PORT) || 3000;
   const host =
     process.env.HOST?.trim() ||
@@ -1783,6 +1790,9 @@ Reglas:
   server.headersTimeout = 20_000;
   server.requestTimeout = 120_000;
   server.keepAliveTimeout = 5_000;
+  return server;
 }
 
-startServer();
+if (!process.env.VITEST) {
+  startServer();
+}
