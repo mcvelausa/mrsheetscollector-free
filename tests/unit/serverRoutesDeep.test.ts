@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Express } from "express";
 import sharp from "sharp";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => ({
   readPhotoTextMock: vi.fn(),
@@ -1566,7 +1566,12 @@ describe("5. GET /api/photo-thumb, POST /api/ocr-photo, POST /api/describe-photo
         `/api/photo-thumb?url=${encodeURIComponent(`https://cdn.example.com/p${i}.png`)}`
       )
     );
-    await new Promise((r) => setTimeout(r, 15));
+    // Hold the gate until the overflow is rejected; a fixed delay is flaky on slow CI runners.
+    await Promise.any(
+      burst.map(async (pending) => {
+        if ((await pending).status !== 429) throw new Error("not rejected");
+      })
+    );
     releaseGate();
     const burstResponses = await Promise.all(burst);
     expect(burstResponses.some((r) => r.status === 429)).toBe(true);
@@ -1954,6 +1959,23 @@ describe("6. POST /api/suggest-name, POST /api/check-ownership, fallbacks, error
     process.env.NODE_ENV = "production";
     process.env.API_REQUIRE_AUTH = "false";
 
+    // Serve a fixture build so the test does not depend on a previous `npm run build`.
+    const fixtureDist = fs.mkdtempSync(path.join(os.tmpdir(), "msc-dist-"));
+    onTestFinished(() => fs.rmSync(fixtureDist, { recursive: true, force: true }));
+    const assetFile = "index-abc123.js";
+    fs.mkdirSync(path.join(fixtureDist, "assets"));
+    fs.writeFileSync(path.join(fixtureDist, "index.html"), "<!doctype html><title>Fixture</title>");
+    fs.writeFileSync(path.join(fixtureDist, "manifest.webmanifest"), "{}");
+    fs.writeFileSync(path.join(fixtureDist, "sw.js"), "");
+    fs.writeFileSync(path.join(fixtureDist, "assets", assetFile), "");
+    const realResolve = path.resolve;
+    const resolveSpy = vi
+      .spyOn(path, "resolve")
+      .mockImplementation((...parts: string[]) =>
+        parts.length === 2 && parts[1] === "dist" ? fixtureDist : realResolve(...parts)
+      );
+    onTestFinished(() => resolveSpy.mockRestore());
+
     const prodSrv = await launchTestServer({ skipVite: true });
 
     // Static index.html, manifest.webmanifest, and sw.js -> Cache-Control: no-cache
@@ -1970,9 +1992,6 @@ describe("6. POST /api/suggest-name, POST /api/check-ownership, fallbacks, error
     expect(swRes.headers.get("cache-control")).toBe("no-cache");
 
     // Static hashed asset under /assets/ -> immutable long cache
-    const assetsDir = path.resolve(process.cwd(), "dist", "assets");
-    const assetFile = fs.readdirSync(assetsDir).find((f) => !f.startsWith("."));
-    expect(assetFile).toBeTruthy();
     const assetRes = await requestServer(prodSrv, `/assets/${assetFile}`);
     expect(assetRes.status).toBe(200);
     expect(assetRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
