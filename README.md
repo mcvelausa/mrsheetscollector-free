@@ -122,9 +122,11 @@ npm start                # Start the production server
 npm run preview          # Preview the Vite production build
 npm run lint             # Run TypeScript checks
 npm test                 # Run all unit and React component tests
-npm run test:unit        # Run Node.js unit and security tests only
+npm run test:unit        # Run server, AI and security unit tests only (Vitest, Node environment)
 npm run test:react       # Run React component tests once (Vitest + Testing Library)
 npm run test:react:watch # Run React component tests in interactive watch mode
+npm run test:coverage    # Run both suites with coverage and check the 80% per-file minimum
+npm run sonar            # Run coverage and analyze it in a local SonarQube (needs SONAR_TOKEN)
 npm run models           # Download the optional local image classifier
 ```
 
@@ -140,21 +142,46 @@ npm run models           # Download the optional local image classifier
 - `public/` — PWA manifest, service worker, and app icons
 - `Dockerfile`, `compose.yaml`, `render.yaml` — container build and deployment configuration
 - `vitest.config.ts` — Vitest + `jsdom` configuration for React component tests
-- `tests/*.test.ts` — Node.js unit and security tests
+- `vitest.unit.config.ts` — Vitest configuration for the unit tests (Node environment)
+- `tests/*.test.ts`, `tests/unit/` — unit and security tests, including the Express routes
 - `tests/react/` — React Testing Library component test suites and `jsdom` setup
+- `sonar-project.properties` — SonarQube analysis settings
+- `.github/` — GitHub Actions workflows and Dependabot configuration
+- `SECURITY.md` — how to report a security problem and the owner's checklist
 
 ## Testing
 
 The test suite is split into two layers that run offline without Google credentials, external AI services, or the optional image model:
 
-- **Unit and security tests (`npm run test:unit`):** executed with Node.js's built-in test runner through `tsx` (`tests/*.test.ts`). They cover image color detection, text/barcode-based object identification, printed barcode parsing and check digits, Google Drive/Sheets URL and row helpers, offline state helpers, localization completeness and interpolation placeholders, server message language isolation, AI provider routing/error mapping, and security controls (OAuth audience/scope checks, SSRF/private-IP filtering, spreadsheet formula-injection sanitization, streaming body limits, and prototype-pollution guards).
-- **React component tests (`npm run test:react` or `npm run test:react:watch`):** executed with Vitest, `jsdom`, React Testing Library, and `@testing-library/jest-dom` (`tests/react/*.test.tsx`). They cover Google sign-in states and i18n rendering (`SignedOutScreen`), offline/sync status banners (`OfflineBanner`), Drive/Sheets sync and picker modals (`ConfirmSyncModal`, `FolderPickerModal`, `AddToSheetModal`), AI provider selection and field suggestions (`AiProviderSelect`, `AiProviderPicker`, `AiSuggestButton`), keyboard/row navigation and image lightbox (`RowNavArrows`, `ImageLightbox`), quick cell editing and dirty-state guards (`MatchQuickEdit`), and search-term highlighting (`highlight`).
+- **Unit and security tests (`npm run test:unit`):** executed with Vitest in a Node environment (`tests/*.test.ts` and `tests/unit/*.test.ts`). They cover the Express API routes, image color detection, text/barcode-based object identification, printed barcode parsing and check digits, Google Drive/Sheets URL and row helpers, offline state helpers, localization completeness and interpolation placeholders, server message language isolation, AI provider routing/error mapping, and security controls (OAuth audience/scope checks, SSRF/private-IP filtering, spreadsheet formula-injection sanitization, streaming body limits, and prototype-pollution guards).
+- **React component tests (`npm run test:react` or `npm run test:react:watch`):** executed with Vitest, `jsdom`, React Testing Library, and `@testing-library/jest-dom` (`tests/react/`). They cover the main app flows, the browser-side helpers in `src/lib/`, Google sign-in states and i18n rendering (`SignedOutScreen`), offline/sync status banners (`OfflineBanner`), Drive/Sheets sync and picker modals (`ConfirmSyncModal`, `FolderPickerModal`, `AddToSheetModal`), AI provider selection and field suggestions (`AiProviderSelect`, `AiProviderPicker`, `AiSuggestButton`), keyboard/row navigation and image lightbox (`RowNavArrows`, `ImageLightbox`), quick cell editing and dirty-state guards (`MatchQuickEdit`), and search-term highlighting (`highlight`).
 
 Run both suites together with `npm test`.
 
-Generate LCOV coverage reports with `npm run test:coverage`, or run `SONAR_TOKEN=... npm run sonar` to also analyze them in a local SonarQube (`http://localhost:9000` unless `SONAR_HOST_URL` is set). Reports are written to `coverage/unit/lcov.info` and `coverage/react/lcov.info`; generated coverage directories are ignored by Git.
+### Coverage and Sonar
+
+`npm run test:coverage` runs both suites and fails if any measured file is below 80% in statements, branches, functions or lines. LCOV reports are written to `coverage/unit/lcov.info` and `coverage/react/lcov.info`; generated coverage directories are ignored by Git.
+
+To analyze the project in a local SonarQube, start the server, create a token in it and run:
+
+```sh
+SONAR_TOKEN=your-token npm run sonar
+```
+
+The scan uses `http://localhost:9000` unless `SONAR_HOST_URL` is set.
+
+### Continuous integration
+
+GitHub Actions runs these workflows on pull requests and on every push to `main`:
+
+- **SonarQube & Coverage** (`sonar.yml`): type check, build, and both test suites with coverage. The Sonar analysis is optional: it is skipped, and the check still passes, unless the `SONAR_TOKEN` repository secret is configured (with `SONAR_HOST_URL` for your own server, which must be reachable from GitHub).
+- **Security** (`security.yml`): `npm audit` of production dependencies (high or critical fails) and a Semgrep code scan. It also runs every Monday.
+
+Dependabot opens pull requests for npm updates weekly, and for GitHub Actions and Docker updates monthly.
 
 ## Configuration and data
+
+See [SECURITY.md](SECURITY.md) for how the app is protected, how to report a problem, and the checklist for a public deployment.
 
 Do not commit private API keys or OAuth client secrets. Keep deployment credentials in environment-specific secret storage. When deploying publicly with server-side AI keys (`GEMINI_API_KEY` or `ANTHROPIC_API_KEY`), protected `/api/*` routes require a valid Google sign-in token (`API_REQUIRE_AUTH=true`), and you can restrict access to specific accounts via `ALLOWED_EMAILS` (comma-separated). Collection data is stored in the Google Sheets and Drive account connected by the user; uploaded Drive photos allow link viewing by default so Google Sheets `=IMAGE()` thumbnails render, which can be switched off in **Settings** to keep new photos private. Browser-side preferences and offline data use local storage and IndexedDB and are cleared on sign-out.
 
