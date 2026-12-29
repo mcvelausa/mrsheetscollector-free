@@ -105,19 +105,26 @@ async function launchTestServer(
     server,
     port,
     baseUrl,
-    close: () =>
-      new Promise<void>((resolve) => {
-        const idx = activeServers.indexOf(server);
-        if (idx >= 0) activeServers.splice(idx, 1);
-        server.close(() => resolve());
-      }),
+    close: () => {
+      const idx = activeServers.indexOf(server);
+      if (idx >= 0) activeServers.splice(idx, 1);
+      return closeServer(server);
+    },
   };
+}
+
+/** Closes without waiting for keep-alive sockets or responses whose body was never read. */
+function closeServer(server: Server): Promise<void> {
+  return new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
 }
 
 async function closeAllActiveServers(): Promise<void> {
   while (activeServers.length > 0) {
     const srv = activeServers.pop()!;
-    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    await closeServer(srv);
   }
 }
 
@@ -2017,10 +2024,8 @@ describe("6. POST /api/suggest-name, POST /api/check-ownership, fallbacks, error
     expect(checkHealth.status).toBe(200);
     expect(await checkHealth.json()).toEqual({ ok: true });
 
-    await new Promise<void>((resolve) => {
-      const idx = activeServers.indexOf(started);
-      if (idx >= 0) activeServers.splice(idx, 1);
-      started.close(() => resolve());
-    });
+    const idx = activeServers.indexOf(started);
+    if (idx >= 0) activeServers.splice(idx, 1);
+    await closeServer(started);
   });
 });
